@@ -225,3 +225,71 @@ describe('cacheKey', () => {
     });
   });
 });
+
+describe('AnalysisCache release', () => {
+  // `release` frees the frame temp dir backing an entry. It must run exactly
+  // once, when — and only when — the cache can no longer serve that entry.
+  let cache: AnalysisCache;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cache = new AnalysisCache({ ttlMs: 10_000, maxEntries: 2 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('is not called while the entry is still served', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    expect(cache.get('a')).toBeDefined();
+    expect(cache.has('a')).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('is called when the entry expires and is read', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    vi.advanceTimersByTime(10_001);
+    expect(cache.get('a')).toBeUndefined();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('is called for an expired entry nobody reads again, on the next set', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    vi.advanceTimersByTime(10_001);
+    cache.set('b', createMockResult());
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('is called on capacity eviction, for the evicted entry only', () => {
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
+    cache.set('a', createMockResult(), releaseA);
+    vi.advanceTimersByTime(1);
+    cache.set('b', createMockResult(), releaseB);
+    cache.set('c', createMockResult());
+    expect(releaseA).toHaveBeenCalledOnce();
+    expect(releaseB).not.toHaveBeenCalled();
+  });
+
+  it('is called when the key is replaced (forceRefresh)', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    cache.set('a', createMockResult('Refreshed'));
+    expect(release).toHaveBeenCalledOnce();
+    expect(cache.get('a')?.metadata.title).toBe('Refreshed');
+  });
+
+  it('is called for every entry on clear()', () => {
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
+    cache.set('a', createMockResult(), releaseA);
+    cache.set('b', createMockResult(), releaseB);
+    cache.clear();
+    expect(releaseA).toHaveBeenCalledOnce();
+    expect(releaseB).toHaveBeenCalledOnce();
+  });
+});

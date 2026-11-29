@@ -7,7 +7,7 @@ import { extractFrameBurst, parseTimestamp } from '../processors/frame-extractor
 import { optimizeFramesKeepingOriginals } from '../processors/image-optimizer.js';
 import type { IFrameResult } from '../types.js';
 import { createProgressReporter } from '../utils/progress.js';
-import { createTempDir } from '../utils/temp-files.js';
+import { withTempDir } from '../utils/temp-files.js';
 import { isVideoSource, sourceRejectionMessage, toLocalPath } from '../utils/url-detector.js';
 import { warningReason } from '../utils/warnings.js';
 import { maxWidthParam } from './frame-options.js';
@@ -94,104 +94,105 @@ Returns: A JSON text block with { frameCount, from, to, warnings, frames: [{ tim
 
       await progress(0, `Starting burst extraction (${from} → ${to})...`);
 
-      const tempDir = await createTempDir();
-      const warnings: string[] = [];
+      return withTempDir(async (tempDir) => {
+        const warnings: string[] = [];
 
-      // Uniform, parseable response: success and degraded (issue #26) paths emit
-      // the same JSON text block, plus any image(s).
-      const doc = (frames: IFrameResult[]) => ({
-        type: 'text' as const,
-        text: JSON.stringify(
-          {
-            frameCount: frames.length,
-            from,
-            to,
-            warnings,
-            frames: frames.map(({ time, timingOrigin }) => ({ time, timingOrigin })),
-          },
-          null,
-          2,
-        ),
-      });
-      const withImages = async (frames: IFrameResult[]) => {
-        const content: (
-          { type: 'text'; text: string } | Awaited<ReturnType<typeof imageContent>>
-        )[] = [doc(frames)];
-        for (const frame of frames) content.push(await imageContent({ path: frame.filePath }));
-        return { content };
-      };
-      const zeroFrames = (reason: string) => {
-        warnings.push(reason);
-        return { content: [doc([])] };
-      };
+        // Uniform, parseable response: success and degraded (issue #26) paths emit
+        // the same JSON text block, plus any image(s).
+        const doc = (frames: IFrameResult[]) => ({
+          type: 'text' as const,
+          text: JSON.stringify(
+            {
+              frameCount: frames.length,
+              from,
+              to,
+              warnings,
+              frames: frames.map(({ time, timingOrigin }) => ({ time, timingOrigin })),
+            },
+            null,
+            2,
+          ),
+        });
+        const withImages = async (frames: IFrameResult[]) => {
+          const content: (
+            { type: 'text'; text: string } | Awaited<ReturnType<typeof imageContent>>
+          )[] = [doc(frames)];
+          for (const frame of frames) content.push(await imageContent({ path: frame.filePath }));
+          return { content };
+        };
+        const zeroFrames = (reason: string) => {
+          warnings.push(reason);
+          return { content: [doc([])] };
+        };
 
-      // Strategy 1: Download video + ffmpeg burst extraction
-      if (adapter.capabilities.videoDownload) {
-        const videoPath = await adapter.downloadVideo(url, tempDir, (w) => warnings.push(w));
+        // Strategy 1: Download video + ffmpeg burst extraction
+        if (adapter.capabilities.videoDownload) {
+          const videoPath = await adapter.downloadVideo(url, tempDir, (w) => warnings.push(w));
 
-        if (videoPath) {
-          await progress(40, 'Video downloaded, extracting burst frames...');
+          if (videoPath) {
+            await progress(40, 'Video downloaded, extracting burst frames...');
 
-          // Wrap ONLY the extractor: it raises a raw ffmpeg Error (leaking the
-          // command line) on an undecodable clip.
-          let frames;
-          try {
-            frames = await extractFrameBurst(videoPath, tempDir, from, to, frameCount);
-          } catch {
-            return zeroFrames(
-              `The video could not be decoded for this range — it may be corrupt, truncated, or in an unsupported format.`,
-            );
+            // Wrap ONLY the extractor: it raises a raw ffmpeg Error (leaking the
+            // command line) on an undecodable clip.
+            let frames;
+            try {
+              frames = await extractFrameBurst(videoPath, tempDir, from, to, frameCount);
+            } catch {
+              return zeroFrames(
+                `The video could not be decoded for this range — it may be corrupt, truncated, or in an unsupported format.`,
+              );
+            }
+
+            if (frames.length === 0) {
+              // ffmpeg ran but produced no files (e.g. the range is past the clip's end).
+              return zeroFrames(`ffmpeg produced no frames between ${from} and ${to}.`);
+            }
+
+            await progress(70, `Extracted ${frames.length} frames, optimizing...`);
+            // Degrade to the raw frames on a sharp/disk failure, but report it —
+            // the analyze tools warn on the identical rejection, and a systemic
+            // failure that only half the tools mention is worse than either rule.
+            const optimized = await optimizeFramesKeepingOriginals(frames, tempDir, {
+              maxWidth,
+              onWarning: (w) => warnings.push(w),
+            });
+
+            await progress(100, 'Burst extraction complete');
+            return withImages(optimized.frames);
           }
-
-          if (frames.length === 0) {
-            // ffmpeg ran but produced no files (e.g. the range is past the clip's end).
-            return zeroFrames(`ffmpeg produced no frames between ${from} and ${to}.`);
-          }
-
-          await progress(70, `Extracted ${frames.length} frames, optimizing...`);
-          // Degrade to the raw frames on a sharp/disk failure, but report it —
-          // the analyze tools warn on the identical rejection, and a systemic
-          // failure that only half the tools mention is worse than either rule.
-          const optimized = await optimizeFramesKeepingOriginals(frames, tempDir, {
-            maxWidth,
-            onWarning: (w) => warnings.push(w),
-          });
-
-          await progress(100, 'Burst extraction complete');
-          return withImages(optimized.frames);
         }
-      }
 
-      // Strategy 2: Browser-based extraction (fallback) — not applicable to
-      // local files (puppeteer.goto() can't load fs paths reliably).
-      if (toLocalPath(url) !== null) {
-        return zeroFrames(
-          'Failed to extract frames from local video. Install ffmpeg or check that the file is a valid video.',
+        // Strategy 2: Browser-based extraction (fallback) — not applicable to
+        // local files (puppeteer.goto() can't load fs paths reliably).
+        if (toLocalPath(url) !== null) {
+          return zeroFrames(
+            'Failed to extract frames from local video. Install ffmpeg or check that the file is a valid video.',
+          );
+        }
+
+        await progress(30, 'Extracting frames via browser fallback...');
+        const interval = (toSeconds - fromSeconds) / Math.max(frameCount - 1, 1);
+        const timestamps = Array.from({ length: frameCount }, (_, i) => fromSeconds + i * interval);
+
+        const browserFrames = await extractBrowserFrames(url, tempDir, { timestamps }).catch(
+          (e: unknown) => {
+            // `warningReason`, not `e.name`: a refused destination has to say WHY
+            // it was refused, or the SSRF verdict reaches the user as the bare
+            // string "BlockedDestinationError".
+            warnings.push(`Browser extraction failed: ${warningReason(e)}`);
+            return [];
+          },
         );
-      }
 
-      await progress(30, 'Extracting frames via browser fallback...');
-      const interval = (toSeconds - fromSeconds) / Math.max(frameCount - 1, 1);
-      const timestamps = Array.from({ length: frameCount }, (_, i) => fromSeconds + i * interval);
+        if (browserFrames.length > 0) {
+          await progress(100, 'Burst extraction complete');
+          return withImages(browserFrames);
+        }
 
-      const browserFrames = await extractBrowserFrames(url, tempDir, { timestamps }).catch(
-        (e: unknown) => {
-          // `warningReason`, not `e.name`: a refused destination has to say WHY
-          // it was refused, or the SSRF verdict reaches the user as the bare
-          // string "BlockedDestinationError".
-          warnings.push(`Browser extraction failed: ${warningReason(e)}`);
-          return [];
-        },
-      );
-
-      if (browserFrames.length > 0) {
-        await progress(100, 'Burst extraction complete');
-        return withImages(browserFrames);
-      }
-
-      return zeroFrames(
-        'Failed to extract frames. Install yt-dlp or Chrome/Chromium for frame extraction.',
-      );
+        return zeroFrames(
+          'Failed to extract frames. Install yt-dlp or Chrome/Chromium for frame extraction.',
+        );
+      });
     },
   });
 }

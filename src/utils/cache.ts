@@ -7,6 +7,8 @@ interface CacheEntry {
   value: IAnalysisResult;
   expiresAt: number;
   createdAt: number;
+  /** Frees resources backing `value` (its frame temp dir) once it leaves the cache. */
+  release?: () => void;
 }
 
 interface CacheOptions {
@@ -32,6 +34,10 @@ export class AnalysisCache {
   constructor(options?: CacheOptions) {
     this.ttlMs = options?.ttlMs ?? 600_000;
     this.maxEntries = options?.maxEntries ?? 50;
+    // Without this, an idle server would only notice expiry on its next cache
+    // access, and keep every expired entry's frame dir until then. Unref'd so
+    // the sweep never keeps the process alive.
+    setInterval(() => this.removeExpired(), this.ttlMs).unref();
   }
 
   get(key: string): IAnalysisResult | undefined {
@@ -42,7 +48,7 @@ export class AnalysisCache {
     }
 
     if (Date.now() > entry.expiresAt) {
-      this.cache.delete(key);
+      this.remove(key);
       this.misses++;
       return undefined;
     }
@@ -51,17 +57,28 @@ export class AnalysisCache {
     return entry.value;
   }
 
-  set(key: string, value: IAnalysisResult): void {
-    // Evict oldest entry if at capacity
-    if (this.cache.size >= this.maxEntries && !this.cache.has(key)) {
+  /**
+   * Store `value`. `release` is called exactly once when the entry leaves the
+   * cache — expiry, capacity eviction, replacement under the same key, or
+   * `clear()` — so the caller can free whatever backs it on disk once the
+   * cache can no longer serve it.
+   */
+  set(key: string, value: IAnalysisResult, release?: () => void): void {
+    // Between interval sweeps, reclaim expired entries before counting capacity.
+    this.removeExpired();
+
+    if (this.cache.has(key)) {
+      this.remove(key);
+    } else if (this.cache.size >= this.maxEntries) {
       const oldestKey = this.findOldestKey();
-      if (oldestKey) this.cache.delete(oldestKey);
+      if (oldestKey) this.remove(oldestKey);
     }
 
     this.cache.set(key, {
       value,
       expiresAt: Date.now() + this.ttlMs,
       createdAt: Date.now(),
+      release,
     });
   }
 
@@ -70,7 +87,7 @@ export class AnalysisCache {
     if (!entry) return false;
 
     if (Date.now() > entry.expiresAt) {
-      this.cache.delete(key);
+      this.remove(key);
       return false;
     }
 
@@ -78,7 +95,7 @@ export class AnalysisCache {
   }
 
   clear(): void {
-    this.cache.clear();
+    for (const key of [...this.cache.keys()]) this.remove(key);
     this.hits = 0;
     this.misses = 0;
   }
@@ -89,6 +106,19 @@ export class AnalysisCache {
       hits: this.hits,
       misses: this.misses,
     };
+  }
+
+  private remove(key: string): void {
+    const entry = this.cache.get(key);
+    this.cache.delete(key);
+    entry?.release?.();
+  }
+
+  private removeExpired(): void {
+    const now = Date.now();
+    for (const [key, entry] of [...this.cache]) {
+      if (now > entry.expiresAt) this.remove(key);
+    }
   }
 
   private findOldestKey(): string | undefined {

@@ -77,23 +77,23 @@ export async function runBatch(
     concurrency,
     async (source): Promise<BatchItemResult> => {
       try {
-        const { result, cleanup } = await getAnalysis(source, params);
-        try {
-          return {
-            source,
-            ok: true,
-            title: result.metadata.title,
-            duration: result.metadata.durationFormatted,
-            hasAudio: result.metadata.hasAudio,
-            frameCount: result.frames.length,
-            ocrCount: result.ocrResults.length,
-            transcriptEntries: result.transcript.length,
-            warnings: result.warnings,
-            ...(fields ? { data: filterAnalysisResult(result, fields) } : {}),
-          };
-        } finally {
-          await cleanup();
-        }
+        // No early `cleanup()`: the cache owns the (pruned, frames-only) dir and
+        // frees it when the entry goes. Deleting it here left the cache entry
+        // pointing at missing frames, so a later analyze_video of the same
+        // source got a cache hit with zero images.
+        const { result } = await getAnalysis(source, params);
+        return {
+          source,
+          ok: true,
+          title: result.metadata.title,
+          duration: result.metadata.durationFormatted,
+          hasAudio: result.metadata.hasAudio,
+          frameCount: result.frames.length,
+          ocrCount: result.ocrResults.length,
+          transcriptEntries: result.transcript.length,
+          warnings: result.warnings,
+          ...(fields ? { data: filterAnalysisResult(result, fields) } : {}),
+        };
       } catch (e: unknown) {
         return { source, ok: false, error: e instanceof Error ? e.message : String(e) };
       }

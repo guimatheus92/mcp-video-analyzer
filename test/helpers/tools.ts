@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
+import { copyFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import type { FastMCP } from 'fastmcp';
 import sharp from 'sharp';
+import type { IVideoAdapter } from '../../src/adapters/adapter.interface.js';
 
 const require = createRequire(import.meta.url);
 const ffmpegPath = require('ffmpeg-static') as string;
@@ -130,4 +133,49 @@ export function runFfmpeg(args: string[], bin: string = ffmpegPath): Promise<voi
       code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-400)}`)),
     );
   });
+}
+
+/**
+ * A video-download adapter that records the `destDir` each call hands to
+ * `downloadVideo` — that IS the tool's per-call temp dir — so a test can check
+ * the dir is gone once the call settles. `clip` set = copy it in and return it;
+ * `null` = the download fails. Register it with `registerAdapter`; use a
+ * local-path URL so no tool reaches the browser fallback.
+ */
+export function recordingAdapter(clip: string | null): {
+  adapter: IVideoAdapter;
+  tempDirs: string[];
+} {
+  const tempDirs: string[] = [];
+  const adapter: IVideoAdapter = {
+    name: 'local',
+    capabilities: {
+      transcript: false,
+      metadata: true,
+      comments: false,
+      chapters: false,
+      aiSummary: false,
+      videoDownload: true,
+    },
+    canHandle: () => true,
+    getMetadata: async () => ({
+      platform: 'local',
+      title: 'clip',
+      duration: 3,
+      durationFormatted: '0:03',
+      url: 'clip',
+    }),
+    getTranscript: async () => [],
+    getComments: async () => [],
+    getChapters: async () => [],
+    getAiSummary: async () => null,
+    downloadVideo: async (_url: string, destDir: string) => {
+      tempDirs.push(destDir);
+      if (clip === null) return null;
+      const dest = join(destDir, 'clip.mp4');
+      copyFileSync(clip, dest);
+      return dest;
+    },
+  };
+  return { adapter, tempDirs };
 }

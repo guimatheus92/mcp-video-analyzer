@@ -1,13 +1,18 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import type * as NodeOs from 'node:os';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { REPO_ROOT } from '../../test/helpers/index.js';
 import {
   cleanupTempDir,
   createTempDir,
   getTempFilePath,
   persistentCacheDir,
+  pruneTempDir,
+  withTempDir,
 } from './temp-files.js';
 
 // cacheRoot() branches on homedir() + process.platform + env; stub all three so
@@ -172,5 +177,118 @@ describe('getTempFilePath', () => {
 
     const filePath = getTempFilePath(dir, 'frame_001.jpg');
     expect(filePath).toBe(join(dir, 'frame_001.jpg'));
+  });
+});
+
+describe('withTempDir', () => {
+  it('removes the dir after the callback resolves', async () => {
+    let seen = '';
+    const value = await withTempDir(async (dir) => {
+      seen = dir;
+      writeFileSync(join(dir, 'frame.jpg'), 'x');
+      expect(existsSync(dir)).toBe(true);
+      return 42;
+    });
+    expect(value).toBe(42);
+    expect(existsSync(seen)).toBe(false);
+  });
+
+  it('removes the dir when the callback throws, and rethrows', async () => {
+    let seen = '';
+    await expect(
+      withTempDir(async (dir) => {
+        seen = dir;
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(existsSync(seen)).toBe(false);
+  });
+});
+
+describe('process-exit sweep', () => {
+  // Runs the real module in a child process: the sweep only matters when the
+  // process actually ends, and it used to start an async rm() inside an 'exit'
+  // listener, which never completes — so every dir outlived the process.
+  const MODULE = join(REPO_ROOT, 'src', 'utils', 'temp-files.ts');
+
+  function runChild(how: 'exit' | 'sigterm'): Promise<{ dir: string; code: number | null }> {
+    const script = `
+      const { createTempDir } = await import(${JSON.stringify(pathToFileURL(MODULE).href)});
+      const { writeFileSync } = await import('node:fs');
+      const dir = await createTempDir();
+      writeFileSync(dir + '/frame.jpg', 'x');
+      process.stdout.write(dir + '\\n');
+      ${how === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
+    `;
+    return new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '--eval', script],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let dir = '';
+      let stderr = '';
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      child.stdout.on('data', (chunk: Buffer) => {
+        dir += chunk.toString();
+        if (how === 'sigterm' && dir.endsWith('\n')) child.kill('SIGTERM');
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        // An empty `dir` would make the existsSync checks pass vacuously.
+        if (!dir.trim()) reject(new Error(`child printed no temp dir: ${stderr}`));
+        else resolve({ dir: dir.trim(), code });
+      });
+    });
+  }
+
+  it('removes live temp dirs on a normal exit', async () => {
+    const { dir } = await runChild('exit');
+    expect(dir).toContain('mcp-video-');
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  // Windows has no POSIX signals: `child.kill('SIGTERM')` terminates the
+  // process outright and no handler runs, so there is nothing to test there.
+  it.skipIf(process.platform === 'win32')(
+    'removes live temp dirs on SIGTERM and still exits with 128+15',
+    async () => {
+      const { dir, code } = await runChild('sigterm');
+      expect(dir).toContain('mcp-video-');
+      expect(existsSync(dir)).toBe(false);
+      expect(code).toBe(143);
+    },
+  );
+});
+
+describe('pruneTempDir', () => {
+  it('keeps only the listed files, including ones in subdirectories', async () => {
+    const dir = await createTempDir();
+    dirsToClean.push(dir);
+    for (const f of ['video.mp4', 'audio.wav', 'scene_001.jpg', 'opt_scene_001.jpg']) {
+      writeFileSync(join(dir, f), 'x');
+    }
+    mkdirSync(join(dir, 'burst-a'));
+    writeFileSync(join(dir, 'burst-a', 'keep.jpg'), 'x');
+    writeFileSync(join(dir, 'burst-a', 'drop.jpg'), 'x');
+    mkdirSync(join(dir, 'empty-sub'));
+
+    await pruneTempDir(dir, [join(dir, 'opt_scene_001.jpg'), join(dir, 'burst-a', 'keep.jpg')]);
+
+    expect(readdirSync(dir).sort()).toEqual(['burst-a', 'opt_scene_001.jpg']);
+    expect(readdirSync(join(dir, 'burst-a'))).toEqual(['keep.jpg']);
+  });
+
+  it('empties the dir when nothing is kept', async () => {
+    const dir = await createTempDir();
+    dirsToClean.push(dir);
+    writeFileSync(join(dir, 'video.mp4'), 'x');
+
+    await pruneTempDir(dir, []);
+
+    expect(existsSync(dir)).toBe(true);
+    expect(readdirSync(dir)).toEqual([]);
   });
 });

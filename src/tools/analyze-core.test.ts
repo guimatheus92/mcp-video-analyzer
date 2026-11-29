@@ -1,5 +1,5 @@
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -57,6 +57,31 @@ describe('getAnalysis (brief, no frames)', () => {
     expect(result.transcript).toHaveLength(1);
     expect(result.frames).toHaveLength(0);
     await cleanup();
+  });
+
+  it('reports the sidecar write only on the call that wrote it, not on cache hits', async () => {
+    // The "Persisted N sidecar artifact(s)" warning used to be pushed onto the
+    // very object the cache holds, so every later cache hit within the TTL
+    // repeated it although that call wrote nothing.
+    vi.stubEnv('MCP_WRITE_SIDECARS', '1');
+    try {
+      registerAdapter(mockAdapter());
+      const dir = await mkdtemp(join(tmpdir(), 'mcp-video-sidecar-warn-'));
+      const video = join(dir, 'clip.mp4');
+      await writeFile(video, 'not really a video');
+      const params = resolveAnalyzeParams({ detail: 'brief' });
+      const persisted = (r: IAnalysisResult) => r.warnings.filter((w) => w.startsWith('Persisted'));
+
+      const first = await getAnalysis(video, params);
+      expect(persisted(first.result)).toHaveLength(1);
+
+      const second = await getAnalysis(video, params);
+      expect(second.result.metadata.title).toBe('Mock'); // served from the cache
+      expect(persisted(second.result)).toEqual([]);
+      await rm(dir, { recursive: true, force: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('labels a muted clip distinctly from a missing transcript', async () => {
