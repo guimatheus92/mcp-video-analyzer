@@ -31,13 +31,16 @@ import type { ResultDefiningParams } from '../utils/analysis-sidecar.js';
 import { AnalysisCache, cacheKey } from '../utils/cache.js';
 import { filterAnalysisResult } from '../utils/field-filter.js';
 import type { AnalysisField } from '../utils/field-filter.js';
-import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
+import { cleanupTempDir, createTempDir, pruneTempDir } from '../utils/temp-files.js';
 import { toLocalPath } from '../utils/url-detector.js';
 import { warningReason } from '../utils/warnings.js';
 import { maxWidthParam } from './frame-options.js';
 
 /** Shared analysis cache (used by both analyze_video and analyze_videos). */
 const cache = new AnalysisCache();
+
+/** How long a frame dir outlives its cache entry — see the `cache.set` call. */
+const RELEASE_GRACE_MS = 60_000;
 
 const ANALYSIS_FIELDS = [
   'metadata',
@@ -476,12 +479,19 @@ async function runAnalysisPipeline(
 
     await progress(100, 'Analysis complete');
 
-    // Frames live in tempDir and must survive for imageContent; the caller owns
-    // cleanup via the handle returned by getAnalysis. When no frames were kept
-    // (skipFrames), nothing reads tempDir afterward, so clean it eagerly here.
-    if (tempDir && skipFrames) {
+    // Frames live in tempDir and must survive for imageContent; the analysis
+    // cache owns the dir from here (see getAnalysis). Keep ONLY the emitted
+    // frames: the downloaded video, audio.wav and raw frames would otherwise
+    // sit on disk for the whole cache TTL. With no frames kept (skipFrames, or
+    // nothing extracted), nothing reads tempDir afterward, so remove it now.
+    if (tempDir && (skipFrames || result.frames.length === 0)) {
       await cleanupTempDir(tempDir).catch(() => undefined);
       tempDir = null;
+    } else if (tempDir) {
+      await pruneTempDir(
+        tempDir,
+        result.frames.map((f) => f.filePath),
+      ).catch(() => undefined);
     }
 
     return { result, transcriptFromWhisper, tempDir };
@@ -499,10 +509,11 @@ const noopCleanup = async (): Promise<void> => undefined;
 export interface AnalysisHandle {
   result: IAnalysisResult;
   /**
-   * Releases the per-call temp dir backing `result.frames` image files. Callers
-   * that inline the frame images (analyze_video) should call this only AFTER
-   * building content; callers that don't need the images (analyze_videos batch)
-   * should call it as soon as the result is captured to avoid leaking temp dirs.
+   * Releases the per-call temp dir backing `result.frames` image files EARLY.
+   * Optional: the analysis cache already frees that dir after the entry expires
+   * or is evicted. Only for a process that is about to stop using the cache
+   * (the one-shot CLI, after copying frames out) — calling it in the server
+   * leaves the cache entry pointing at deleted frames.
    * No-op for cache/sidecar hits. Safe to call more than once.
    */
   cleanup: () => Promise<void>;
@@ -512,8 +523,9 @@ export interface AnalysisHandle {
  * Cache- and sidecar-aware analysis entry point. Checks the in-memory cache, then
  * an on-disk `.analysis.json` sidecar, before running the full pipeline. On a
  * fresh run it populates the cache and (when MCP_WRITE_SIDECARS=1) writes
- * sidecars next to the source. Returns an {@link AnalysisHandle} — call
- * `cleanup()` when done with the frame images.
+ * sidecars next to the source. Returns an {@link AnalysisHandle}; the cache
+ * frees the frame dir itself, so `cleanup()` is only for a process about to
+ * exit (the CLI) — see {@link AnalysisHandle.cleanup}.
  */
 export async function getAnalysis(
   url: string,
@@ -539,32 +551,49 @@ export async function getAnalysis(
     params,
     progress,
   );
-  cache.set(key, result);
-
-  const { written, failed, reason } = await writeAnalysisSidecars(url, result, keyParams, {
-    transcriptFromWhisper,
-  });
-  if (failed) {
-    // Partial success is the common shape: the .vtt is written last, so the
-    // authoritative .analysis.json is usually already on disk. Telling the user
-    // nothing was persisted would send them to recompute for no reason.
-    result.warnings.push(
-      written.length > 0
-        ? `Sidecar persistence incomplete (MCP_WRITE_SIDECARS): ${written.length} artifact(s) written, then ${reason}.`
-        : `Sidecar persistence failed (MCP_WRITE_SIDECARS): ${reason} — results were NOT written to disk; a re-run will recompute.`,
-    );
-  } else if (written.length > 0) {
-    result.warnings.push(
-      `Persisted ${written.length} sidecar artifact(s) next to the video (MCP_WRITE_SIDECARS) for resumable reuse.`,
-    );
-  }
-
   const cleanup = tempDir
     ? async () => {
         await cleanupTempDir(tempDir).catch(() => undefined);
       }
     : noopCleanup;
+  // The cache owns the frame dir from here on: it is freed after this entry
+  // expires or is evicted, so a cache hit can still re-serve the images.
+  //
+  // Deferred by a grace period, not immediate: the entry can leave the cache
+  // while a request that already holds this result is still reading its frames
+  // — a concurrent call's `set` evicting it, a forceRefresh replacing it, or
+  // this very call's sidecar copy below. An immediate rm would silently drop
+  // their images. Reading/copying a few JPEGs takes well under the grace; the
+  // timer is unref'd, and the exit sweep covers a process that ends first.
+  cache.set(
+    key,
+    result,
+    tempDir
+      ? () => {
+          setTimeout(() => void cleanup(), RELEASE_GRACE_MS).unref();
+        }
+      : undefined,
+  );
 
+  const { written, failed, reason } = await writeAnalysisSidecars(url, result, keyParams, {
+    transcriptFromWhisper,
+  });
+  // Partial success is the common shape: the .vtt is written last, so the
+  // authoritative .analysis.json is usually already on disk. Telling the user
+  // nothing was persisted would send them to recompute for no reason.
+  let sidecarWarning: string | null = null;
+  if (failed && written.length > 0) {
+    sidecarWarning = `Sidecar persistence incomplete (MCP_WRITE_SIDECARS): ${written.length} artifact(s) written, then ${reason}.`;
+  } else if (failed) {
+    sidecarWarning = `Sidecar persistence failed (MCP_WRITE_SIDECARS): ${reason} — results were NOT written to disk; a re-run will recompute.`;
+  } else if (written.length > 0) {
+    sidecarWarning = `Persisted ${written.length} sidecar artifact(s) next to the video (MCP_WRITE_SIDECARS) for resumable reuse.`;
+  }
+  // On a copy, never the cached object: the warning describes THIS call's
+  // write, so a later cache hit must not repeat it.
+  if (sidecarWarning) {
+    return { result: { ...result, warnings: [...result.warnings, sidecarWarning] }, cleanup };
+  }
   return { result, cleanup };
 }
 

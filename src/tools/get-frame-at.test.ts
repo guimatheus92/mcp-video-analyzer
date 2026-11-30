@@ -1,8 +1,8 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { FastMCP, UserError } from 'fastmcp';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   captureToolExecute,
   frameCountOf,
@@ -10,6 +10,7 @@ import {
   imageCount,
   imageWidths,
   noProgress,
+  recordingAdapter,
   warningsOf,
 } from '../../test/helpers/index.js';
 import { clearAdapters, registerAdapter } from '../adapters/adapter.interface.js';
@@ -156,5 +157,48 @@ describe('get_frame_at zero-frame handling (issue #26)', () => {
     // The download warning must survive alongside the browser-failure note.
     expect(warningsOf(result).join(' ')).toMatch(/yt-dlp is not installed/i);
     expect(warningsOf(result).join(' ')).toMatch(/browser extraction failed/i);
+  });
+});
+
+describe('get_frame_at temp dir', () => {
+  let clip: string;
+
+  beforeAll(async () => {
+    clip = join(mkdtempSync(join(tmpdir(), 'tempdir-get_frame_at-')), 'clip.mp4');
+    await generateTestClip(clip, 3);
+  });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
+
+  afterEach(() => {
+    clearAdapters();
+  });
+
+  it('is removed after returning frames', async () => {
+    const { adapter, tempDirs } = recordingAdapter(clip);
+    registerAdapter(adapter);
+    const result = await captureToolExecute(registerGetFrameAt)(
+      { url: '/videos/clip.mp4', timestamp: '0:01' },
+      noProgress,
+    );
+
+    // Images were embedded BEFORE the dir went away (imageContent reads eagerly).
+    expect(frameCountOf(result)).toBeGreaterThan(0);
+    expect(imageCount(result)).toBe(frameCountOf(result));
+    expect(tempDirs).toHaveLength(1);
+    expect(existsSync(tempDirs[0])).toBe(false);
+  });
+
+  it('is removed after a degraded zero-frame result', async () => {
+    const { adapter, tempDirs } = recordingAdapter(null);
+    registerAdapter(adapter);
+    const result = await captureToolExecute(registerGetFrameAt)(
+      { url: '/videos/clip.mp4', timestamp: '0:01' },
+      noProgress,
+    );
+
+    expect(frameCountOf(result)).toBe(0);
+    expect(tempDirs).toHaveLength(1);
+    expect(existsSync(tempDirs[0])).toBe(false);
   });
 });

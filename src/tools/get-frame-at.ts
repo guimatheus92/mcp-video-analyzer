@@ -6,7 +6,7 @@ import { extractBrowserFrames } from '../processors/browser-frame-extractor.js';
 import { extractFrameAt, parseTimestamp } from '../processors/frame-extractor.js';
 import { optimizeFrame } from '../processors/image-optimizer.js';
 import { createProgressReporter } from '../utils/progress.js';
-import { createTempDir, getTempFilePath } from '../utils/temp-files.js';
+import { getTempFilePath, withTempDir } from '../utils/temp-files.js';
 import { isVideoSource, sourceRejectionMessage, toLocalPath } from '../utils/url-detector.js';
 import { warningReason } from '../utils/warnings.js';
 import { maxWidthParam } from './frame-options.js';
@@ -75,83 +75,84 @@ Returns: A single image of the video frame at the specified timestamp.`,
 
       await progress(0, 'Starting frame extraction...');
 
-      const tempDir = await createTempDir();
-      const warnings: string[] = [];
+      return withTempDir(async (tempDir) => {
+        const warnings: string[] = [];
 
-      // Uniform, parseable response: both the success and the degraded (issue
-      // #26) paths emit the same JSON text block, plus any image(s).
-      const doc = (frameCount: number) => ({
-        type: 'text' as const,
-        text: JSON.stringify({ frameCount, timestamp, warnings }, null, 2),
-      });
-      const zeroFrame = (reason: string) => {
-        warnings.push(reason);
-        return { content: [doc(0)] };
-      };
+        // Uniform, parseable response: both the success and the degraded (issue
+        // #26) paths emit the same JSON text block, plus any image(s).
+        const doc = (frameCount: number) => ({
+          type: 'text' as const,
+          text: JSON.stringify({ frameCount, timestamp, warnings }, null, 2),
+        });
+        const zeroFrame = (reason: string) => {
+          warnings.push(reason);
+          return { content: [doc(0)] };
+        };
 
-      // Strategy 1: Download video + ffmpeg extraction
-      if (adapter.capabilities.videoDownload) {
-        const videoPath = await adapter.downloadVideo(url, tempDir, (w) => warnings.push(w));
+        // Strategy 1: Download video + ffmpeg extraction
+        if (adapter.capabilities.videoDownload) {
+          const videoPath = await adapter.downloadVideo(url, tempDir, (w) => warnings.push(w));
 
-        if (videoPath) {
-          await progress(50, `Extracting frame at ${timestamp}...`);
+          if (videoPath) {
+            await progress(50, `Extracting frame at ${timestamp}...`);
 
-          // Wrap ONLY the extractor: it raises a raw ffmpeg Error (leaking the
-          // command line) on an undecodable clip. A fixed, path-free reason is
-          // surfaced instead of that message.
-          let frame;
-          try {
-            frame = await extractFrameAt(videoPath, tempDir, timestamp);
-          } catch {
-            return zeroFrame(
-              `The video could not be decoded at ${timestamp} — it may be corrupt, truncated, or in an unsupported format.`,
-            );
+            // Wrap ONLY the extractor: it raises a raw ffmpeg Error (leaking the
+            // command line) on an undecodable clip. A fixed, path-free reason is
+            // surfaced instead of that message.
+            let frame;
+            try {
+              frame = await extractFrameAt(videoPath, tempDir, timestamp);
+            } catch {
+              return zeroFrame(
+                `The video could not be decoded at ${timestamp} — it may be corrupt, truncated, or in an unsupported format.`,
+              );
+            }
+
+            // An optimize failure must not discard a frame that WAS extracted —
+            // fall back to the raw frame (matching get_frames).
+            const optimizedPath = getTempFilePath(tempDir, `opt_frame_at.jpg`);
+            const framePath = await optimizeFrame(frame.filePath, optimizedPath, { maxWidth })
+              .then(() => optimizedPath)
+              .catch((e: unknown) => {
+                // Degraded but reported — a sharp/disk failure here means the
+                // emitted frame ignores `maxWidth` and the caller should know.
+                warnings.push(`Frame optimization failed: ${warningReason(e)}`);
+                return frame.filePath;
+              });
+
+            await progress(100, 'Frame extracted');
+            return { content: [doc(1), await imageContent({ path: framePath })] };
           }
-
-          // An optimize failure must not discard a frame that WAS extracted —
-          // fall back to the raw frame (matching get_frames).
-          const optimizedPath = getTempFilePath(tempDir, `opt_frame_at.jpg`);
-          const framePath = await optimizeFrame(frame.filePath, optimizedPath, { maxWidth })
-            .then(() => optimizedPath)
-            .catch((e: unknown) => {
-              // Degraded but reported — a sharp/disk failure here means the
-              // emitted frame ignores `maxWidth` and the caller should know.
-              warnings.push(`Frame optimization failed: ${warningReason(e)}`);
-              return frame.filePath;
-            });
-
-          await progress(100, 'Frame extracted');
-          return { content: [doc(1), await imageContent({ path: framePath })] };
         }
-      }
 
-      // Strategy 2: Browser-based extraction (fallback) — not applicable to
-      // local files (puppeteer.goto() can't load fs paths reliably).
-      if (toLocalPath(url) !== null) {
+        // Strategy 2: Browser-based extraction (fallback) — not applicable to
+        // local files (puppeteer.goto() can't load fs paths reliably).
+        if (toLocalPath(url) !== null) {
+          return zeroFrame(
+            'Failed to extract frame from local video. Install ffmpeg or check that the file is a valid video.',
+          );
+        }
+
+        await progress(30, 'Extracting frame via browser fallback...');
+        const browserFrames = await extractBrowserFrames(url, tempDir, {
+          timestamps: [seconds],
+        }).catch((e: unknown) => {
+          // `warningReason`, not `e.name`: a refused destination has to say WHY
+          // it was refused, or the SSRF verdict reaches the user as the bare
+          // string "BlockedDestinationError".
+          warnings.push(`Browser extraction failed: ${warningReason(e)}`);
+          return [];
+        });
+
+        if (browserFrames.length > 0) {
+          await progress(100, 'Frame extracted');
+          return { content: [doc(1), await imageContent({ path: browserFrames[0].filePath })] };
+        }
+
         return zeroFrame(
-          'Failed to extract frame from local video. Install ffmpeg or check that the file is a valid video.',
+          'Failed to extract frame. Install yt-dlp or Chrome/Chromium for frame extraction.',
         );
-      }
-
-      await progress(30, 'Extracting frame via browser fallback...');
-      const browserFrames = await extractBrowserFrames(url, tempDir, {
-        timestamps: [seconds],
-      }).catch((e: unknown) => {
-        // `warningReason`, not `e.name`: a refused destination has to say WHY
-        // it was refused, or the SSRF verdict reaches the user as the bare
-        // string "BlockedDestinationError".
-        warnings.push(`Browser extraction failed: ${warningReason(e)}`);
-        return [];
       });
-
-      if (browserFrames.length > 0) {
-        await progress(100, 'Frame extracted');
-        return { content: [doc(1), await imageContent({ path: browserFrames[0].filePath })] };
-      }
-
-      return zeroFrame(
-        'Failed to extract frame. Install yt-dlp or Chrome/Chromium for frame extraction.',
-      );
     },
   });
 }

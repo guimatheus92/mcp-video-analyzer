@@ -225,3 +225,99 @@ describe('cacheKey', () => {
     });
   });
 });
+
+describe('AnalysisCache release', () => {
+  // `release` frees the frame temp dir backing an entry. It must run exactly
+  // once, when — and only when — the cache can no longer serve that entry.
+  let cache: AnalysisCache;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cache = new AnalysisCache({ ttlMs: 10_000, maxEntries: 2 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('is not called while the entry is still served', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    expect(cache.get('a')).toBeDefined();
+    expect(cache.has('a')).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('is called when the entry expires and is read', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    vi.advanceTimersByTime(10_001);
+    expect(cache.get('a')).toBeUndefined();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('is called at expiry with no further cache access (idle server)', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    vi.advanceTimersByTime(9_999);
+    expect(release).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(release).toHaveBeenCalledOnce();
+    expect(cache.stats().size).toBe(0);
+  });
+
+  it('is called at the expiry of each entry, not on a shared sweep tick', () => {
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
+    cache.set('a', createMockResult(), releaseA);
+    vi.advanceTimersByTime(3_000);
+    cache.set('b', createMockResult(), releaseB);
+    vi.advanceTimersByTime(7_000); // t = 10s: a's deadline
+    expect(releaseA).toHaveBeenCalledOnce();
+    expect(releaseB).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(3_000); // t = 13s: b's deadline
+    expect(releaseB).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(60_000);
+    expect(releaseA).toHaveBeenCalledOnce();
+    expect(releaseB).toHaveBeenCalledOnce();
+  });
+
+  it('does not expire a replacement entry at the old deadline', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    vi.advanceTimersByTime(5_000);
+    cache.set('a', createMockResult('Refreshed'));
+    expect(release).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(5_000); // the first entry's deadline
+    expect(cache.get('a')?.metadata.title).toBe('Refreshed');
+  });
+
+  it('is called on capacity eviction, for the evicted entry only', () => {
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
+    cache.set('a', createMockResult(), releaseA);
+    vi.advanceTimersByTime(1);
+    cache.set('b', createMockResult(), releaseB);
+    cache.set('c', createMockResult());
+    expect(releaseA).toHaveBeenCalledOnce();
+    expect(releaseB).not.toHaveBeenCalled();
+  });
+
+  it('is called when the key is replaced (forceRefresh)', () => {
+    const release = vi.fn();
+    cache.set('a', createMockResult(), release);
+    cache.set('a', createMockResult('Refreshed'));
+    expect(release).toHaveBeenCalledOnce();
+    expect(cache.get('a')?.metadata.title).toBe('Refreshed');
+  });
+
+  it('is called for every entry on clear()', () => {
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
+    cache.set('a', createMockResult(), releaseA);
+    cache.set('b', createMockResult(), releaseB);
+    cache.clear();
+    expect(releaseA).toHaveBeenCalledOnce();
+    expect(releaseB).toHaveBeenCalledOnce();
+  });
+});

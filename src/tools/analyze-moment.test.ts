@@ -1,13 +1,18 @@
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { FastMCP } from 'fastmcp';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { captureToolExecute, noProgress } from '../../test/helpers/index.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  captureToolExecute,
+  generateTestClip,
+  noProgress,
+  recordingAdapter,
+} from '../../test/helpers/index.js';
 import { clearAdapters, registerAdapter } from '../adapters/adapter.interface.js';
 import type { IVideoAdapter } from '../adapters/adapter.interface.js';
 import { registerAnalyzeMoment } from './analyze-moment.js';
@@ -230,5 +235,45 @@ describe('analyze_moment OCR input (real ffmpeg)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('analyze_moment temp dir', () => {
+  let clip: string;
+
+  beforeAll(async () => {
+    clip = join(mkdtempSync(join(tmpdir(), 'tempdir-analyze_moment-')), 'clip.mp4');
+    await generateTestClip(clip, 3);
+  });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
+
+  afterEach(() => {
+    clearAdapters();
+  });
+
+  it('is removed when the download fails and the tool throws', async () => {
+    const { adapter, tempDirs } = recordingAdapter(null);
+    registerAdapter(adapter);
+    const execute = captureToolExecute(registerAnalyzeMoment);
+
+    await expect(
+      execute({ url: '/videos/clip.mp4', from: '0:00', to: '0:02' }, noProgress),
+    ).rejects.toThrow(/Failed to download video/);
+    expect(tempDirs).toHaveLength(1);
+    expect(existsSync(tempDirs[0])).toBe(false);
+  });
+
+  it('is removed after returning frames', async () => {
+    const { adapter, tempDirs } = recordingAdapter(clip);
+    registerAdapter(adapter);
+    const result = await captureToolExecute(registerAnalyzeMoment)(
+      { url: '/videos/clip.mp4', from: '0:00', to: '0:02', count: 3, ocrLanguage: 'eng' },
+      noProgress,
+    );
+
+    expect(result.content.some((c) => c.type === 'image')).toBe(true);
+    expect(tempDirs).toHaveLength(1);
+    expect(existsSync(tempDirs[0])).toBe(false);
   });
 });

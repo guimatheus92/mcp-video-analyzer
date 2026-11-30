@@ -77,23 +77,21 @@ export async function runBatch(
     concurrency,
     async (source): Promise<BatchItemResult> => {
       try {
-        const { result, cleanup } = await getAnalysis(source, params);
-        try {
-          return {
-            source,
-            ok: true,
-            title: result.metadata.title,
-            duration: result.metadata.durationFormatted,
-            hasAudio: result.metadata.hasAudio,
-            frameCount: result.frames.length,
-            ocrCount: result.ocrResults.length,
-            transcriptEntries: result.transcript.length,
-            warnings: result.warnings,
-            ...(fields ? { data: filterAnalysisResult(result, fields) } : {}),
-          };
-        } finally {
-          await cleanup();
-        }
+        // Never call `cleanup()` here: the cache owns the frame dir and still
+        // serves those frames to later cache hits.
+        const { result } = await getAnalysis(source, params);
+        return {
+          source,
+          ok: true,
+          title: result.metadata.title,
+          duration: result.metadata.durationFormatted,
+          hasAudio: result.metadata.hasAudio,
+          frameCount: result.frames.length,
+          ocrCount: result.ocrResults.length,
+          transcriptEntries: result.transcript.length,
+          warnings: result.warnings,
+          ...(fields ? { data: filterAnalysisResult(result, fields) } : {}),
+        };
       } catch (e: unknown) {
         return { source, ok: false, error: e instanceof Error ? e.message : String(e) };
       }

@@ -25,6 +25,7 @@ export {
   imageCount,
   imageWidths,
   noProgress,
+  recordingAdapter,
   runFfmpeg,
   warningsOf,
 } from './tools.js';

@@ -1,8 +1,8 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { FastMCP } from 'fastmcp';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FIXTURES_DIR,
   captureToolExecute,
@@ -11,6 +11,7 @@ import {
   imageCount,
   imageWidths,
   noProgress,
+  recordingAdapter,
   warningsOf,
 } from '../../test/helpers/index.js';
 import { clearAdapters, registerAdapter } from '../adapters/adapter.interface.js';
@@ -185,5 +186,48 @@ describe('get_frames honours the per-call maxWidth', () => {
     const widths = await imageWidths(result);
     expect(widths.length).toBeGreaterThan(0);
     expect(widths.every((w) => w === 800)).toBe(true);
+  });
+});
+
+describe('get_frames temp dir', () => {
+  let clip: string;
+
+  beforeAll(async () => {
+    clip = join(mkdtempSync(join(tmpdir(), 'tempdir-get_frames-')), 'clip.mp4');
+    await generateTestClip(clip, 3);
+  });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
+
+  afterEach(() => {
+    clearAdapters();
+  });
+
+  it('is removed after returning frames', async () => {
+    const { adapter, tempDirs } = recordingAdapter(clip);
+    registerAdapter(adapter);
+    const result = await captureToolExecute(registerGetFrames)(
+      { url: '/videos/clip.mp4' },
+      noProgress,
+    );
+
+    // Images were embedded BEFORE the dir went away (imageContent reads eagerly).
+    expect(frameCountOf(result)).toBeGreaterThan(0);
+    expect(imageCount(result)).toBe(frameCountOf(result));
+    expect(tempDirs).toHaveLength(1);
+    expect(existsSync(tempDirs[0])).toBe(false);
+  });
+
+  it('is removed after a degraded zero-frame result', async () => {
+    const { adapter, tempDirs } = recordingAdapter(null);
+    registerAdapter(adapter);
+    const result = await captureToolExecute(registerGetFrames)(
+      { url: '/videos/clip.mp4' },
+      noProgress,
+    );
+
+    expect(frameCountOf(result)).toBe(0);
+    expect(tempDirs).toHaveLength(1);
+    expect(existsSync(tempDirs[0])).toBe(false);
   });
 });

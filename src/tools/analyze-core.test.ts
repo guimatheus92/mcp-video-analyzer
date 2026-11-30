@@ -1,8 +1,10 @@
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,6 +59,28 @@ describe('getAnalysis (brief, no frames)', () => {
     expect(result.transcript).toHaveLength(1);
     expect(result.frames).toHaveLength(0);
     await cleanup();
+  });
+
+  it('reports the sidecar write only on the call that wrote it, not on cache hits', async () => {
+    vi.stubEnv('MCP_WRITE_SIDECARS', '1');
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-video-sidecar-warn-'));
+    try {
+      registerAdapter(mockAdapter());
+      const video = join(dir, 'clip.mp4');
+      await writeFile(video, 'not really a video');
+      const params = resolveAnalyzeParams({ detail: 'brief' });
+      const persisted = (r: IAnalysisResult) => r.warnings.filter((w) => w.startsWith('Persisted'));
+
+      const first = await getAnalysis(video, params);
+      expect(persisted(first.result)).toHaveLength(1);
+
+      const second = await getAnalysis(video, params);
+      expect(second.result.metadata.title).toBe('Mock'); // served from the cache
+      expect(persisted(second.result)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+    }
   });
 
   it('labels a muted clip distinctly from a missing transcript', async () => {
@@ -255,6 +279,64 @@ describe('getAnalysis OCR-before-dedup pipeline (real ffmpeg)', () => {
       await cleanup();
     }
   }, 20_000);
+
+  it('frees the frame dir of a replaced cache entry after the 60 s grace, not before', async () => {
+    registerAdapter(
+      mockAdapter({
+        capabilities: {
+          transcript: true,
+          metadata: true,
+          comments: false,
+          chapters: false,
+          aiSummary: false,
+          videoDownload: true,
+        },
+        getTranscript: vi.fn().mockResolvedValue([]),
+        getMetadata: vi.fn().mockResolvedValue({
+          platform: 'loom',
+          title: 'White',
+          duration: 2,
+          durationFormatted: '0:02',
+          url: 'mock',
+          hasAudio: false,
+        }),
+        downloadVideo: vi.fn().mockResolvedValue(whiteClip),
+      }),
+    );
+    const url = 'https://www.loom.com/share/release-grace';
+    const frameDirOf = (h: AnalysisHandle): string => {
+      expect(h.result.frames.length).toBeGreaterThan(0);
+      return dirname(h.result.frames[0].filePath);
+    };
+    // Only the timers the release path uses; ffmpeg, sharp and OCR run for real.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const first = await getAnalysis(url, resolveAnalyzeParams({ detail: 'standard' }));
+      const oldDir = frameDirOf(first);
+      // Replace the entry. The old handle's cleanup() is never called: the
+      // cache's release is the only thing that may delete oldDir.
+      const refreshed = await getAnalysis(
+        url,
+        resolveAnalyzeParams({ detail: 'standard', forceRefresh: true }),
+      );
+      const newDir = frameDirOf(refreshed);
+      expect(newDir).not.toBe(oldDir);
+
+      vi.advanceTimersByTime(59_999);
+      // Real time (node:timers/promises is not faked): an early rm would finish here.
+      await sleep(500);
+      expect(existsSync(oldDir)).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      // The rm runs on the real filesystem: wait on real time, not loop turns.
+      await vi.waitFor(() => expect(existsSync(oldDir)).toBe(false), { timeout: 10_000 });
+      for (const f of refreshed.result.frames)
+        expect(readFileSync(f.filePath).length).toBeGreaterThan(0);
+      await refreshed.cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
 
   it('re-runs on a changed maxWidth instead of serving the cached frames', async () => {
     // maxWidth changes the emitted images, so it must key the cache and the

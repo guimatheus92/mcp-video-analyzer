@@ -1,8 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  captureToolExecute,
+  generateTestClip,
+  imageCount,
+  noProgress,
+  recordingAdapter,
+} from '../../test/helpers/index.js';
 import { clearAdapters, registerAdapter } from '../adapters/adapter.interface.js';
 import type { IVideoAdapter } from '../adapters/adapter.interface.js';
 import type { IAdapterCapabilities } from '../types.js';
 import { resolveAnalyzeParams } from './analyze-core.js';
+import { registerAnalyzeVideo } from './analyze-video.js';
 import { runBatch } from './analyze-videos.js';
 
 /** Adapter that only handles URLs containing "good"; anything else is unsupported. */
@@ -90,5 +101,44 @@ describe('runBatch', () => {
     const f0 = withFields.results[0];
     expect(f0.ok).toBe(true);
     if (f0.ok) expect(f0.data?.metadata?.title).toBe('Mock');
+  });
+});
+
+describe('batch results stay servable from the cache', () => {
+  let clip: string;
+
+  beforeAll(async () => {
+    clip = join(mkdtempSync(join(tmpdir(), 'batch-cache-')), 'clip.mp4');
+    await generateTestClip(clip, 3);
+  });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
+
+  afterEach(() => {
+    clearAdapters();
+  });
+
+  it('a later analyze_video of a batched source still gets its images', async () => {
+    const { adapter, tempDirs } = recordingAdapter(clip);
+    registerAdapter(adapter);
+    const source = `/videos/batch-${Date.now()}.mp4`;
+    const options = { ocrLanguage: 'eng' };
+
+    const { results } = await runBatch([source], resolveAnalyzeParams(options), undefined, 1);
+    expect(results[0].ok).toBe(true);
+
+    const single = await captureToolExecute(registerAnalyzeVideo)(
+      { url: source, options },
+      noProgress,
+    );
+    expect(tempDirs).toHaveLength(1); // the second call was a cache hit
+    expect(imageCount(single)).toBeGreaterThan(0);
+
+    // The kept dir holds only the emitted frames: no video, no audio.wav.
+    expect(existsSync(tempDirs[0])).toBe(true);
+    const files = readdirSync(tempDirs[0]);
+    expect(files.length).toBe(imageCount(single));
+    expect(files.every((f) => f.endsWith('.jpg'))).toBe(true);
+    expect(files).not.toContain('clip.mp4');
   });
 });

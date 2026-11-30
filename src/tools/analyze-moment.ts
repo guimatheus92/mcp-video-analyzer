@@ -8,7 +8,7 @@ import { extractFrameBurst, parseTimestamp } from '../processors/frame-extractor
 import { extractTextFromFrames } from '../processors/frame-ocr.js';
 import { ocrSourceFrames, optimizeFramesKeepingOriginals } from '../processors/image-optimizer.js';
 import { createProgressReporter } from '../utils/progress.js';
-import { createTempDir } from '../utils/temp-files.js';
+import { withTempDir } from '../utils/temp-files.js';
 import { isVideoSource, sourceRejectionMessage } from '../utils/url-detector.js';
 import { warningReason } from '../utils/warnings.js';
 import { maxWidthParam } from './frame-options.js';
@@ -89,111 +89,118 @@ Supports: Loom (loom.com/share/...), YouTube/Vimeo/TikTok/Instagram/X/Twitch/Dai
       }
 
       const warnings: string[] = [];
-      const tempDir = await createTempDir();
+      return withTempDir(async (tempDir) => {
+        await progress(0, `Starting moment analysis (${from} → ${to})...`);
 
-      await progress(0, `Starting moment analysis (${from} → ${to})...`);
-
-      // Fetch transcript and filter to time range
-      const fullTranscript = await adapter.getTranscript(url).catch((e: unknown) => {
-        warnings.push(`Failed to fetch transcript: ${warningReason(e)}`);
-        return [];
-      });
-
-      const transcriptSegment = fullTranscript.filter((entry) => {
-        const entrySeconds = parseTimestampLoose(entry.time);
-        return entrySeconds !== null && entrySeconds >= fromSeconds && entrySeconds <= toSeconds;
-      });
-
-      await progress(15, 'Transcript filtered to time range');
-
-      // Download video and extract burst frames
-      if (!adapter.capabilities.videoDownload) {
-        throw new UserError(
-          'Moment analysis requires video download capability. Use a direct video URL (.mp4, .webm, .mov).',
-        );
-      }
-
-      const downloadWarnings: string[] = [];
-      const videoPath = await adapter.downloadVideo(url, tempDir, (w) => downloadWarnings.push(w));
-      if (!videoPath) {
-        throw new UserError(
-          ['Failed to download video for moment analysis.', ...downloadWarnings].join(' '),
-        );
-      }
-
-      await progress(35, 'Video downloaded, extracting burst frames...');
-
-      // Degrade like analyze_video rather than throwing: extractFrameBurst
-      // raises a raw ffmpeg Error (which leaks its command line) on a corrupt
-      // or undecodable clip. Catching it keeps the transcript segment already
-      // fetched above, instead of failing the whole moment (issue #26 sibling).
-      const rawFrames = await extractFrameBurst(videoPath, tempDir, from, to, count).catch(
-        (e: unknown) => {
-          warnings.push(
-            `Could not extract frames for this range — the video may be corrupt, truncated, or in an unsupported format (${e instanceof Error ? e.name : 'error'}).`,
-          );
+        // Fetch transcript and filter to time range
+        const fullTranscript = await adapter.getTranscript(url).catch((e: unknown) => {
+          warnings.push(`Failed to fetch transcript: ${warningReason(e)}`);
           return [];
-        },
-      );
+        });
 
-      await progress(55, `Extracted ${rawFrames.length} frames, optimizing...`);
+        const transcriptSegment = fullTranscript.filter((entry) => {
+          const entrySeconds = parseTimestampLoose(entry.time);
+          return entrySeconds !== null && entrySeconds >= fromSeconds && entrySeconds <= toSeconds;
+        });
 
-      // Optimize frames, keeping the mapping back to the full-resolution
-      // originals so OCR below reads those and not the emitted downscale.
-      const optimized = await optimizeFramesKeepingOriginals(rawFrames, tempDir, {
-        maxWidth,
-        onWarning: (w) => warnings.push(w),
-      });
-      const frameOriginals = optimized.originals;
-      let frames = optimized.frames;
+        await progress(15, 'Transcript filtered to time range');
 
-      // Dedup
-      const beforeDedup = frames.length;
-      frames = await deduplicateFrames(frames).catch(() => frames);
-      if (frames.length < beforeDedup) {
-        warnings.push(
-          `Removed ${beforeDedup - frames.length} near-duplicate frames (${beforeDedup} → ${frames.length})`,
+        // Download video and extract burst frames
+        if (!adapter.capabilities.videoDownload) {
+          throw new UserError(
+            'Moment analysis requires video download capability. Use a direct video URL (.mp4, .webm, .mov).',
+          );
+        }
+
+        const downloadWarnings: string[] = [];
+        const videoPath = await adapter.downloadVideo(url, tempDir, (w) =>
+          downloadWarnings.push(w),
         );
-      }
+        if (!videoPath) {
+          throw new UserError(
+            ['Failed to download video for moment analysis.', ...downloadWarnings].join(' '),
+          );
+        }
 
-      await progress(70, 'Filtering and deduplicating frames...');
+        await progress(35, 'Video downloaded, extracting burst frames...');
 
-      // OCR
-      await progress(75, `Running OCR on ${frames.length} frames...`);
-      const ocrSource = ocrSourceFrames(frames, frameOriginals);
-      const ocrResults = await extractTextFromFrames(ocrSource, ocrLanguage, (completed, total) => {
-        const pct = 75 + Math.round((completed / total) * 15);
-        progress(pct, `OCR: processing frame ${completed}/${total}...`);
-      }).catch((e: unknown) => {
-        warnings.push(`OCR failed: ${warningReason(e)}`);
-        return [];
+        // Degrade like analyze_video rather than throwing: extractFrameBurst
+        // raises a raw ffmpeg Error (which leaks its command line) on a corrupt
+        // or undecodable clip. Catching it keeps the transcript segment already
+        // fetched above, instead of failing the whole moment (issue #26 sibling).
+        const rawFrames = await extractFrameBurst(videoPath, tempDir, from, to, count).catch(
+          (e: unknown) => {
+            warnings.push(
+              `Could not extract frames for this range — the video may be corrupt, truncated, or in an unsupported format (${e instanceof Error ? e.name : 'error'}).`,
+            );
+            return [];
+          },
+        );
+
+        await progress(55, `Extracted ${rawFrames.length} frames, optimizing...`);
+
+        // Optimize frames, keeping the mapping back to the full-resolution
+        // originals so OCR below reads those and not the emitted downscale.
+        const optimized = await optimizeFramesKeepingOriginals(rawFrames, tempDir, {
+          maxWidth,
+          onWarning: (w) => warnings.push(w),
+        });
+        const frameOriginals = optimized.originals;
+        let frames = optimized.frames;
+
+        // Dedup
+        const beforeDedup = frames.length;
+        frames = await deduplicateFrames(frames).catch(() => frames);
+        if (frames.length < beforeDedup) {
+          warnings.push(
+            `Removed ${beforeDedup - frames.length} near-duplicate frames (${beforeDedup} → ${frames.length})`,
+          );
+        }
+
+        await progress(70, 'Filtering and deduplicating frames...');
+
+        // OCR
+        await progress(75, `Running OCR on ${frames.length} frames...`);
+        const ocrSource = ocrSourceFrames(frames, frameOriginals);
+        const ocrResults = await extractTextFromFrames(
+          ocrSource,
+          ocrLanguage,
+          (completed, total) => {
+            const pct = 75 + Math.round((completed / total) * 15);
+            progress(pct, `OCR: processing frame ${completed}/${total}...`);
+          },
+        ).catch((e: unknown) => {
+          warnings.push(`OCR failed: ${warningReason(e)}`);
+          return [];
+        });
+
+        await progress(92, 'Building annotated timeline...');
+
+        // Build mini-timeline for this range
+        const timeline = buildAnnotatedTimeline(transcriptSegment, frames, ocrResults);
+
+        await progress(100, 'Moment analysis complete');
+
+        // Build response
+        const textData = {
+          range: { from, to, fromSeconds, toSeconds },
+          transcriptSegment,
+          frameCount: frames.length,
+          ocrResults,
+          timeline,
+          warnings,
+        };
+
+        const content: (
+          { type: 'text'; text: string } | Awaited<ReturnType<typeof imageContent>>
+        )[] = [{ type: 'text' as const, text: JSON.stringify(textData, null, 2) }];
+
+        for (const frame of frames) {
+          content.push(await imageContent({ path: frame.filePath }));
+        }
+
+        return { content };
       });
-
-      await progress(92, 'Building annotated timeline...');
-
-      // Build mini-timeline for this range
-      const timeline = buildAnnotatedTimeline(transcriptSegment, frames, ocrResults);
-
-      await progress(100, 'Moment analysis complete');
-
-      // Build response
-      const textData = {
-        range: { from, to, fromSeconds, toSeconds },
-        transcriptSegment,
-        frameCount: frames.length,
-        ocrResults,
-        timeline,
-        warnings,
-      };
-
-      const content: ({ type: 'text'; text: string } | Awaited<ReturnType<typeof imageContent>>)[] =
-        [{ type: 'text' as const, text: JSON.stringify(textData, null, 2) }];
-
-      for (const frame of frames) {
-        content.push(await imageContent({ path: frame.filePath }));
-      }
-
-      return { content };
     },
   });
 }

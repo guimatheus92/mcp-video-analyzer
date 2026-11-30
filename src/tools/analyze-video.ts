@@ -59,10 +59,9 @@ Use options.model / options.language / options.initialPrompt to override Whisper
       const params = resolveAnalyzeParams(options);
       const fields = options?.fields as AnalysisField[] | undefined;
 
-      // Single-video path keeps the frame temp dir alive so a cache hit within
-      // the TTL can still re-serve images; cleanup happens on process exit /
-      // cache eviction. (The batch tool, which never inlines images, cleans up
-      // per item.)
+      // The frame temp dir stays alive so a cache hit within the TTL can still
+      // re-serve images; the cache frees it after the entry expires or is
+      // evicted, and the exit sweep catches whatever is left.
       const { result } = await getAnalysis(url, params, progress);
 
       return { content: await buildAnalysisContent(result, fields) };

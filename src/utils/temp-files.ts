@@ -1,6 +1,7 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { rmSync } from 'node:fs';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { constants, homedir, tmpdir } from 'node:os';
+import { isAbsolute, join, relative, sep } from 'node:path';
 
 const activeTempDirs = new Set<string>();
 
@@ -10,12 +11,65 @@ export async function createTempDir(prefix = 'mcp-video-'): Promise<string> {
   return dir;
 }
 
+/** Every caller swallows a failed cleanup, so this stderr line is the operator's only signal. Fixed and path-free. */
+const CLEANUP_FAILED =
+  'Temporary files could not be removed; cleanup will be retried when the server exits.\n';
+
+/**
+ * Remove a temp dir. `rm` retries transient EBUSY/EPERM itself; if it still
+ * fails the dir stays registered, so the exit sweep tries again.
+ */
 export async function cleanupTempDir(dirPath: string): Promise<void> {
   try {
-    await rm(dirPath, { recursive: true, force: true });
-  } finally {
-    activeTempDirs.delete(dirPath);
+    await rm(dirPath, { recursive: true, force: true, maxRetries: 3 });
+  } catch (e) {
+    process.stderr.write(CLEANUP_FAILED);
+    throw e;
   }
+  activeTempDirs.delete(dirPath);
+}
+
+/**
+ * Run `fn` with a fresh temp dir and remove the dir when it settles, whether
+ * `fn` returned or threw. For tools whose response is fully built inside `fn`
+ * (fastmcp's `imageContent` reads the file into base64 eagerly), so nothing
+ * reads the dir afterward.
+ */
+export async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await createTempDir();
+  try {
+    return await fn(dir);
+  } finally {
+    await cleanupTempDir(dir).catch(() => undefined);
+  }
+}
+
+/**
+ * Delete everything in `dir` except the files in `keep` (and the directories
+ * that contain them). Used once an analysis is done: the frame JPEGs must
+ * survive for the cache, but the downloaded video, audio.wav and the raw
+ * full-resolution frames are dead weight — and they are what makes a cached
+ * entry cost hundreds of MB instead of a few hundred KB.
+ */
+export async function pruneTempDir(dir: string, keep: readonly string[]): Promise<void> {
+  const kept = keep.map((p) => relative(dir, p));
+  let failed = false;
+  const walk = async (rel: string): Promise<void> => {
+    for (const entry of await readdir(join(dir, rel), { withFileTypes: true })) {
+      const entryRel = rel ? join(rel, entry.name) : entry.name;
+      if (kept.includes(entryRel)) continue;
+      if (entry.isDirectory() && kept.some((k) => k.startsWith(entryRel + sep))) {
+        await walk(entryRel);
+        continue;
+      }
+      // One undeletable file must not leave the rest (the video, audio.wav) behind.
+      await rm(join(dir, entryRel), { recursive: true, force: true, maxRetries: 3 }).catch(() => {
+        failed = true;
+      });
+    }
+  };
+  await walk('');
+  if (failed) process.stderr.write(CLEANUP_FAILED);
 }
 
 export function getTempFilePath(dir: string, name: string): string {
@@ -91,11 +145,32 @@ export function persistentCacheDir(...segments: string[]): string {
   return join(cacheRoot(), 'mcp-video-analyzer', ...segments);
 }
 
+/**
+ * Last-chance sweep of every temp dir still alive (e.g. frames held for the
+ * analysis cache). Must stay synchronous: an 'exit' listener cannot wait for a
+ * promise, so an async `rm()` started here never finishes.
+ */
 function cleanupAllTempDirs(): void {
   for (const dir of activeTempDirs) {
-    rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Best effort — nothing useful to do at exit.
+    }
   }
   activeTempDirs.clear();
 }
 
 process.on('exit', cleanupAllTempDirs);
+
+// 'exit' does not fire when a signal kills the process, which is how MCP
+// clients usually stop a stdio server. Exit explicitly (which runs the 'exit'
+// sweep above) with the conventional 128+signo status. Re-raising the signal
+// instead is NOT reliable: puppeteer leaves its own SIGTERM/SIGHUP listener on
+// `process` after a browser fallback, and any remaining listener suppresses
+// Node's default terminate-on-signal, so the server would never die.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.once(signal, () => {
+    process.exit(128 + constants.signals[signal]);
+  });
+}
