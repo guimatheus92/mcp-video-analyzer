@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { FastMCP, UserError } from 'fastmcp';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   captureToolExecute,
   frameCountOf,
@@ -155,6 +155,8 @@ describe('get_frame_burst temp dir', () => {
     clip = join(mkdtempSync(join(tmpdir(), 'tempdir-get_frame_burst-')), 'clip.mp4');
     await generateTestClip(clip, 3);
   });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
 
   afterEach(() => {
     clearAdapters();

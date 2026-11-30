@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import type * as NodeFsPromises from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import type * as NodeOs from 'node:os';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -22,9 +24,30 @@ vi.mock('node:os', async (importOriginal) => ({
   homedir: vi.fn(() => '/home/u'),
 }));
 
+// Real rm by default; a test swaps in a failing one for the paths it chooses.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFsPromises>();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
+
+const CLEANUP_FAILED =
+  'Temporary files could not be removed; cleanup will be retried when the server exits.\n';
+
+const realFs = await vi.importActual<typeof NodeFsPromises>('node:fs/promises');
+
+/** Make `rm` reject with EBUSY for paths matching `match`; everything else is really removed. */
+function failRmFor(match: (path: string) => boolean): void {
+  vi.mocked(rm).mockImplementation(async (path, opts) => {
+    if (match(String(path))) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return realFs.rm(path, opts);
+  });
+}
+
 const dirsToClean: string[] = [];
 
 afterEach(async () => {
+  vi.mocked(rm).mockImplementation(realFs.rm);
+  vi.restoreAllMocks();
   for (const dir of dirsToClean) {
     await cleanupTempDir(dir).catch(() => undefined);
   }
@@ -57,6 +80,25 @@ describe('cleanupTempDir', () => {
 
     await cleanupTempDir(dir);
 
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('on a failed rm: rejects and writes one fixed, path-free stderr line', async () => {
+    const dir = await createTempDir();
+    dirsToClean.push(dir);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    failRmFor((p) => p === dir);
+
+    await expect(cleanupTempDir(dir)).rejects.toThrow('busy');
+    expect(stderr.mock.calls).toEqual([[CLEANUP_FAILED]]);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it('writes nothing to stderr when removal succeeds', async () => {
+    const dir = await createTempDir();
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await cleanupTempDir(dir);
+    expect(stderr).not.toHaveBeenCalled();
     expect(existsSync(dir)).toBe(false);
   });
 
@@ -320,6 +362,21 @@ describe('pruneTempDir', () => {
 
     expect(readdirSync(dir).sort()).toEqual(['burst-a', 'opt_scene_001.jpg']);
     expect(readdirSync(join(dir, 'burst-a'))).toEqual(['keep.jpg']);
+  });
+
+  it('keeps going past an undeletable file, and warns once on stderr', async () => {
+    const dir = await createTempDir();
+    dirsToClean.push(dir);
+    for (const f of ['a-held.mp4', 'b-video.mp4', 'c-audio.wav', 'keep.jpg']) {
+      writeFileSync(join(dir, f), 'x');
+    }
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    failRmFor((p) => p.endsWith('a-held.mp4'));
+
+    await expect(pruneTempDir(dir, [join(dir, 'keep.jpg')])).resolves.toBeUndefined();
+
+    expect(readdirSync(dir).sort()).toEqual(['a-held.mp4', 'keep.jpg']);
+    expect(stderr.mock.calls).toEqual([[CLEANUP_FAILED]]);
   });
 
   it('empties the dir when nothing is kept', async () => {

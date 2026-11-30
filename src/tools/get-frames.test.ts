@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { FastMCP } from 'fastmcp';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FIXTURES_DIR,
   captureToolExecute,
@@ -196,6 +196,8 @@ describe('get_frames temp dir', () => {
     clip = join(mkdtempSync(join(tmpdir(), 'tempdir-get_frames-')), 'clip.mp4');
     await generateTestClip(clip, 3);
   });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
 
   afterEach(() => {
     clearAdapters();

@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   captureToolExecute,
   generateTestClip,
@@ -111,6 +111,8 @@ describe('batch results stay servable from the cache', () => {
     clip = join(mkdtempSync(join(tmpdir(), 'batch-cache-')), 'clip.mp4');
     await generateTestClip(clip, 3);
   });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
 
   afterEach(() => {
     clearAdapters();

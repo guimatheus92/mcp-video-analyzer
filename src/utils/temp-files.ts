@@ -11,12 +11,21 @@ export async function createTempDir(prefix = 'mcp-video-'): Promise<string> {
   return dir;
 }
 
+/** Every caller swallows a failed cleanup, so this stderr line is the operator's only signal. Fixed and path-free. */
+const CLEANUP_FAILED =
+  'Temporary files could not be removed; cleanup will be retried when the server exits.\n';
+
 /**
  * Remove a temp dir. `rm` retries transient EBUSY/EPERM itself; if it still
  * fails the dir stays registered, so the exit sweep tries again.
  */
 export async function cleanupTempDir(dirPath: string): Promise<void> {
-  await rm(dirPath, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    await rm(dirPath, { recursive: true, force: true, maxRetries: 3 });
+  } catch (e) {
+    process.stderr.write(CLEANUP_FAILED);
+    throw e;
+  }
   activeTempDirs.delete(dirPath);
 }
 
@@ -44,6 +53,7 @@ export async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T
  */
 export async function pruneTempDir(dir: string, keep: readonly string[]): Promise<void> {
   const kept = keep.map((p) => relative(dir, p));
+  let failed = false;
   const walk = async (rel: string): Promise<void> => {
     for (const entry of await readdir(join(dir, rel), { withFileTypes: true })) {
       const entryRel = rel ? join(rel, entry.name) : entry.name;
@@ -52,10 +62,14 @@ export async function pruneTempDir(dir: string, keep: readonly string[]): Promis
         await walk(entryRel);
         continue;
       }
-      await rm(join(dir, entryRel), { recursive: true, force: true });
+      // One undeletable file must not leave the rest (the video, audio.wav) behind.
+      await rm(join(dir, entryRel), { recursive: true, force: true, maxRetries: 3 }).catch(() => {
+        failed = true;
+      });
     }
   };
   await walk('');
+  if (failed) process.stderr.write(CLEANUP_FAILED);
 }
 
 export function getTempFilePath(dir: string, name: string): string {

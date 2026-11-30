@@ -1,12 +1,12 @@
 import { execFile as execFileCb } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { FastMCP } from 'fastmcp';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   captureToolExecute,
   generateTestClip,
@@ -245,6 +245,8 @@ describe('analyze_moment temp dir', () => {
     clip = join(mkdtempSync(join(tmpdir(), 'tempdir-analyze_moment-')), 'clip.mp4');
     await generateTestClip(clip, 3);
   });
+
+  afterAll(() => rmSync(dirname(clip), { recursive: true, force: true }));
 
   afterEach(() => {
     clearAdapters();

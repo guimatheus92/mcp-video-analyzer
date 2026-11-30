@@ -65,9 +65,9 @@ describe('getAnalysis (brief, no frames)', () => {
 
   it('reports the sidecar write only on the call that wrote it, not on cache hits', async () => {
     vi.stubEnv('MCP_WRITE_SIDECARS', '1');
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-video-sidecar-warn-'));
     try {
       registerAdapter(mockAdapter());
-      const dir = await mkdtemp(join(tmpdir(), 'mcp-video-sidecar-warn-'));
       const video = join(dir, 'clip.mp4');
       await writeFile(video, 'not really a video');
       const params = resolveAnalyzeParams({ detail: 'brief' });
@@ -79,8 +79,8 @@ describe('getAnalysis (brief, no frames)', () => {
       const second = await getAnalysis(video, params);
       expect(second.result.metadata.title).toBe('Mock'); // served from the cache
       expect(persisted(second.result)).toEqual([]);
-      await rm(dir, { recursive: true, force: true });
     } finally {
+      await rm(dir, { recursive: true, force: true });
       vi.unstubAllEnvs();
     }
   });
