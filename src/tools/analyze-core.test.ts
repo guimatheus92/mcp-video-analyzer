@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,9 +14,6 @@ import type { IAdapterCapabilities, IAnalysisResult, IVideoMetadata } from '../t
 import type { ResultDefiningParams } from '../utils/analysis-sidecar.js';
 import { getAnalysis, resolveAnalyzeParams } from './analyze-core.js';
 import type { AnalysisHandle, AnalyzeOptions } from './analyze-core.js';
-
-/** One turn of the event loop, so pending fs callbacks can run. */
-const settleIo = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 function mockAdapter(overrides: Partial<IVideoAdapter> = {}): IVideoAdapter {
   const capabilities: IAdapterCapabilities = {
@@ -325,13 +323,13 @@ describe('getAnalysis OCR-before-dedup pipeline (real ffmpeg)', () => {
       expect(newDir).not.toBe(oldDir);
 
       vi.advanceTimersByTime(59_999);
-      // Give an (incorrectly) early rm every chance to finish before asserting.
-      for (let i = 0; i < 500; i++) await settleIo();
+      // Real time (node:timers/promises is not faked): an early rm would finish here.
+      await sleep(500);
       expect(existsSync(oldDir)).toBe(true);
 
       vi.advanceTimersByTime(1);
-      for (let i = 0; i < 500 && existsSync(oldDir); i++) await settleIo();
-      expect(existsSync(oldDir)).toBe(false);
+      // The rm runs on the real filesystem: wait on real time, not loop turns.
+      await vi.waitFor(() => expect(existsSync(oldDir)).toBe(false), { timeout: 10_000 });
       for (const f of refreshed.result.frames)
         expect(readFileSync(f.filePath).length).toBeGreaterThan(0);
       await refreshed.cleanup();
