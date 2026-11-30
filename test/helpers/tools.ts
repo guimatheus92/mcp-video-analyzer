@@ -135,13 +135,7 @@ export function runFfmpeg(args: string[], bin: string = ffmpegPath): Promise<voi
   });
 }
 
-/**
- * A video-download adapter that records the `destDir` each call hands to
- * `downloadVideo` — that IS the tool's per-call temp dir — so a test can check
- * the dir is gone once the call settles. `clip` set = copy it in and return it;
- * `null` = the download fails. Register it with `registerAdapter`; use a
- * local-path URL so no tool reaches the browser fallback.
- */
+/** `tempDirs` are the tools' per-call temp dirs. Use a local-path URL, so no tool reaches the browser fallback. */
 export function recordingAdapter(clip: string | null): {
   adapter: IVideoAdapter;
   tempDirs: string[];

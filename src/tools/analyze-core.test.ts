@@ -1,8 +1,9 @@
 import { execFile as execFileCb } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,9 @@ import type { IAdapterCapabilities, IAnalysisResult, IVideoMetadata } from '../t
 import type { ResultDefiningParams } from '../utils/analysis-sidecar.js';
 import { getAnalysis, resolveAnalyzeParams } from './analyze-core.js';
 import type { AnalysisHandle, AnalyzeOptions } from './analyze-core.js';
+
+/** One turn of the event loop, so pending fs callbacks can run. */
+const settleIo = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 function mockAdapter(overrides: Partial<IVideoAdapter> = {}): IVideoAdapter {
   const capabilities: IAdapterCapabilities = {
@@ -60,9 +64,6 @@ describe('getAnalysis (brief, no frames)', () => {
   });
 
   it('reports the sidecar write only on the call that wrote it, not on cache hits', async () => {
-    // The "Persisted N sidecar artifact(s)" warning used to be pushed onto the
-    // very object the cache holds, so every later cache hit within the TTL
-    // repeated it although that call wrote nothing.
     vi.stubEnv('MCP_WRITE_SIDECARS', '1');
     try {
       registerAdapter(mockAdapter());
@@ -280,6 +281,64 @@ describe('getAnalysis OCR-before-dedup pipeline (real ffmpeg)', () => {
       await cleanup();
     }
   }, 20_000);
+
+  it('frees the frame dir of a replaced cache entry after the 60 s grace, not before', async () => {
+    registerAdapter(
+      mockAdapter({
+        capabilities: {
+          transcript: true,
+          metadata: true,
+          comments: false,
+          chapters: false,
+          aiSummary: false,
+          videoDownload: true,
+        },
+        getTranscript: vi.fn().mockResolvedValue([]),
+        getMetadata: vi.fn().mockResolvedValue({
+          platform: 'loom',
+          title: 'White',
+          duration: 2,
+          durationFormatted: '0:02',
+          url: 'mock',
+          hasAudio: false,
+        }),
+        downloadVideo: vi.fn().mockResolvedValue(whiteClip),
+      }),
+    );
+    const url = 'https://www.loom.com/share/release-grace';
+    const frameDirOf = (h: AnalysisHandle): string => {
+      expect(h.result.frames.length).toBeGreaterThan(0);
+      return dirname(h.result.frames[0].filePath);
+    };
+    // Only the timers the release path uses; ffmpeg, sharp and OCR run for real.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const first = await getAnalysis(url, resolveAnalyzeParams({ detail: 'standard' }));
+      const oldDir = frameDirOf(first);
+      // Replace the entry. The old handle's cleanup() is never called: the
+      // cache's release is the only thing that may delete oldDir.
+      const refreshed = await getAnalysis(
+        url,
+        resolveAnalyzeParams({ detail: 'standard', forceRefresh: true }),
+      );
+      const newDir = frameDirOf(refreshed);
+      expect(newDir).not.toBe(oldDir);
+
+      vi.advanceTimersByTime(59_999);
+      // Give an (incorrectly) early rm every chance to finish before asserting.
+      for (let i = 0; i < 500; i++) await settleIo();
+      expect(existsSync(oldDir)).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      for (let i = 0; i < 500 && existsSync(oldDir); i++) await settleIo();
+      expect(existsSync(oldDir)).toBe(false);
+      for (const f of refreshed.result.frames)
+        expect(readFileSync(f.filePath).length).toBeGreaterThan(0);
+      await refreshed.cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
 
   it('re-runs on a changed maxWidth instead of serving the cached frames', async () => {
     // maxWidth changes the emitted images, so it must key the cache and the

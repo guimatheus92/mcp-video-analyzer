@@ -207,18 +207,26 @@ describe('withTempDir', () => {
 
 describe('process-exit sweep', () => {
   // Runs the real module in a child process: the sweep only matters when the
-  // process actually ends, and it used to start an async rm() inside an 'exit'
-  // listener, which never completes — so every dir outlived the process.
-  const MODULE = join(REPO_ROOT, 'src', 'utils', 'temp-files.ts');
+  // process actually ends.
+  const MODULE = pathToFileURL(join(REPO_ROOT, 'src', 'utils', 'temp-files.ts')).href;
 
-  function runChild(how: 'exit' | 'sigterm'): Promise<{ dir: string; code: number | null }> {
+  interface ChildRun {
+    dir: string;
+    lines: string[];
+    code: number | null;
+  }
+
+  /** `body` runs after the module is imported, and must print the temp dir as its first line. */
+  function runChild(
+    body: string,
+    opts: { sigterm?: boolean; prelude?: string } = {},
+  ): Promise<ChildRun> {
     const script = `
-      const { createTempDir } = await import(${JSON.stringify(pathToFileURL(MODULE).href)});
+      ${opts.prelude ?? ''}
+      const { createTempDir, withTempDir } = await import(${JSON.stringify(MODULE)});
       const { writeFileSync } = await import('node:fs');
-      const dir = await createTempDir();
-      writeFileSync(dir + '/frame.jpg', 'x');
-      process.stdout.write(dir + '\\n');
-      ${how === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
+      ${body}
+      ${opts.sigterm ? 'setInterval(() => {}, 1000);' : ''}
     `;
     return new Promise((resolve, reject) => {
       const child = spawn(
@@ -226,27 +234,34 @@ describe('process-exit sweep', () => {
         ['--import', 'tsx', '--input-type=module', '--eval', script],
         { stdio: ['ignore', 'pipe', 'pipe'] },
       );
-      let dir = '';
+      let stdout = '';
       let stderr = '';
       child.stderr.on('data', (chunk: Buffer) => {
         stderr += chunk.toString();
       });
       child.stdout.on('data', (chunk: Buffer) => {
-        dir += chunk.toString();
-        if (how === 'sigterm' && dir.endsWith('\n')) child.kill('SIGTERM');
+        stdout += chunk.toString();
+        if (opts.sigterm && stdout.endsWith('\n')) child.kill('SIGTERM');
       });
       child.on('error', reject);
       child.on('close', (code) => {
+        const lines = stdout.split('\n').filter(Boolean);
         // An empty `dir` would make the existsSync checks pass vacuously.
-        if (!dir.trim()) reject(new Error(`child printed no temp dir: ${stderr}`));
-        else resolve({ dir: dir.trim(), code });
+        if (!lines[0]?.includes('mcp-video-')) {
+          reject(new Error(`child printed no temp dir: ${stderr}`));
+        } else resolve({ dir: lines[0], lines, code });
       });
     });
   }
 
+  const LIVE_DIR = `
+    const dir = await createTempDir();
+    writeFileSync(dir + '/frame.jpg', 'x');
+    process.stdout.write(dir + '\\n');
+  `;
+
   it('removes live temp dirs on a normal exit', async () => {
-    const { dir } = await runChild('exit');
-    expect(dir).toContain('mcp-video-');
+    const { dir } = await runChild(LIVE_DIR);
     expect(existsSync(dir)).toBe(false);
   });
 
@@ -255,12 +270,38 @@ describe('process-exit sweep', () => {
   it.skipIf(process.platform === 'win32')(
     'removes live temp dirs on SIGTERM and still exits with 128+15',
     async () => {
-      const { dir, code } = await runChild('sigterm');
-      expect(dir).toContain('mcp-video-');
+      const { dir, code } = await runChild(LIVE_DIR, { sigterm: true });
       expect(existsSync(dir)).toBe(false);
       expect(code).toBe(143);
     },
   );
+
+  it('a dir whose cleanup failed is still removed by the exit sweep', async () => {
+    // Every async rm() fails like a held file on Windows; the sync rmSync the
+    // exit sweep uses is untouched, so it can still remove the dir.
+    const prelude = `
+      const { createRequire, syncBuiltinESMExports } = await import('node:module');
+      const fsp = createRequire(process.cwd() + '/')('node:fs/promises');
+      globalThis.rmCalls = 0;
+      fsp.rm = async () => {
+        globalThis.rmCalls++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      };
+      syncBuiltinESMExports();
+    `;
+    const body = `
+      const value = await withTempDir(async (dir) => {
+        writeFileSync(dir + '/frame.jpg', 'x');
+        process.stdout.write(dir + '\\n');
+        return 'content-ready';
+      });
+      process.stdout.write(value + ' ' + globalThis.rmCalls + '\\n');
+    `;
+    const { dir, lines, code } = await runChild(body, { prelude });
+    expect(code).toBe(0);
+    expect(lines[1]).toBe('content-ready 1'); // cleanup was attempted, and failed
+    expect(existsSync(dir)).toBe(false);
+  });
 });
 
 describe('pruneTempDir', () => {

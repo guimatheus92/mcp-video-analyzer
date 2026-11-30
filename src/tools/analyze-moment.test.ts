@@ -239,8 +239,6 @@ describe('analyze_moment OCR input (real ffmpeg)', () => {
 });
 
 describe('analyze_moment temp dir', () => {
-  // The tool used to create a temp dir per call and never remove it, so a
-  // long-running server filled $TMPDIR with mcp-video-* dirs.
   let clip: string;
 
   beforeAll(async () => {

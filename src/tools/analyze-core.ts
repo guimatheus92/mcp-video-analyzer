@@ -557,8 +557,7 @@ export async function getAnalysis(
       }
     : noopCleanup;
   // The cache owns the frame dir from here on: it is freed after this entry
-  // expires or is evicted, so a cache hit can still re-serve the images and
-  // analyze_video (which never calls `cleanup`) no longer leaks one dir per call.
+  // expires or is evicted, so a cache hit can still re-serve the images.
   //
   // Deferred by a grace period, not immediate: the entry can leave the cache
   // while a request that already holds this result is still reading its frames
@@ -582,15 +581,16 @@ export async function getAnalysis(
   // Partial success is the common shape: the .vtt is written last, so the
   // authoritative .analysis.json is usually already on disk. Telling the user
   // nothing was persisted would send them to recompute for no reason.
-  const sidecarWarning = failed
-    ? written.length > 0
-      ? `Sidecar persistence incomplete (MCP_WRITE_SIDECARS): ${written.length} artifact(s) written, then ${reason}.`
-      : `Sidecar persistence failed (MCP_WRITE_SIDECARS): ${reason} — results were NOT written to disk; a re-run will recompute.`
-    : written.length > 0
-      ? `Persisted ${written.length} sidecar artifact(s) next to the video (MCP_WRITE_SIDECARS) for resumable reuse.`
-      : null;
+  let sidecarWarning: string | null = null;
+  if (failed && written.length > 0) {
+    sidecarWarning = `Sidecar persistence incomplete (MCP_WRITE_SIDECARS): ${written.length} artifact(s) written, then ${reason}.`;
+  } else if (failed) {
+    sidecarWarning = `Sidecar persistence failed (MCP_WRITE_SIDECARS): ${reason} — results were NOT written to disk; a re-run will recompute.`;
+  } else if (written.length > 0) {
+    sidecarWarning = `Persisted ${written.length} sidecar artifact(s) next to the video (MCP_WRITE_SIDECARS) for resumable reuse.`;
+  }
   // On a copy, never the cached object: the warning describes THIS call's
-  // write, and pushing it onto `result` repeated it on every later cache hit.
+  // write, so a later cache hit must not repeat it.
   if (sidecarWarning) {
     return { result: { ...result, warnings: [...result.warnings, sidecarWarning] }, cleanup };
   }

@@ -77,10 +77,8 @@ export async function runBatch(
     concurrency,
     async (source): Promise<BatchItemResult> => {
       try {
-        // No early `cleanup()`: the cache owns the (pruned, frames-only) dir and
-        // frees it when the entry goes. Deleting it here left the cache entry
-        // pointing at missing frames, so a later analyze_video of the same
-        // source got a cache hit with zero images.
+        // Never call `cleanup()` here: the cache owns the frame dir and still
+        // serves those frames to later cache hits.
         const { result } = await getAnalysis(source, params);
         return {
           source,

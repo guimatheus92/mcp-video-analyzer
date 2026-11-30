@@ -190,8 +190,6 @@ describe('get_frames honours the per-call maxWidth', () => {
 });
 
 describe('get_frames temp dir', () => {
-  // The tool used to create a temp dir per call and never remove it, so a
-  // long-running server filled $TMPDIR with mcp-video-* dirs.
   let clip: string;
 
   beforeAll(async () => {

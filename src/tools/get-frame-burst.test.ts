@@ -149,8 +149,6 @@ describe('get_frame_burst honours the per-call maxWidth', () => {
 });
 
 describe('get_frame_burst temp dir', () => {
-  // The tool used to create a temp dir per call and never remove it, so a
-  // long-running server filled $TMPDIR with mcp-video-* dirs.
   let clip: string;
 
   beforeAll(async () => {

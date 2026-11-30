@@ -9,6 +9,8 @@ interface CacheEntry {
   createdAt: number;
   /** Frees resources backing `value` (its frame temp dir) once it leaves the cache. */
   release?: () => void;
+  /** Removes the entry at `expiresAt`, so an idle server frees it on time. */
+  timer: NodeJS.Timeout;
 }
 
 interface CacheOptions {
@@ -34,10 +36,6 @@ export class AnalysisCache {
   constructor(options?: CacheOptions) {
     this.ttlMs = options?.ttlMs ?? 600_000;
     this.maxEntries = options?.maxEntries ?? 50;
-    // Without this, an idle server would only notice expiry on its next cache
-    // access, and keep every expired entry's frame dir until then. Unref'd so
-    // the sweep never keeps the process alive.
-    setInterval(() => this.removeExpired(), this.ttlMs).unref();
   }
 
   get(key: string): IAnalysisResult | undefined {
@@ -64,9 +62,6 @@ export class AnalysisCache {
    * cache can no longer serve it.
    */
   set(key: string, value: IAnalysisResult, release?: () => void): void {
-    // Between interval sweeps, reclaim expired entries before counting capacity.
-    this.removeExpired();
-
     if (this.cache.has(key)) {
       this.remove(key);
     } else if (this.cache.size >= this.maxEntries) {
@@ -74,12 +69,17 @@ export class AnalysisCache {
       if (oldestKey) this.remove(oldestKey);
     }
 
-    this.cache.set(key, {
+    const entry: CacheEntry = {
       value,
       expiresAt: Date.now() + this.ttlMs,
       createdAt: Date.now(),
       release,
-    });
+      // Unref'd so a pending expiry never keeps the process alive.
+      timer: setTimeout(() => {
+        if (this.cache.get(key) === entry) this.remove(key);
+      }, this.ttlMs).unref(),
+    };
+    this.cache.set(key, entry);
   }
 
   has(key: string): boolean {
@@ -110,15 +110,10 @@ export class AnalysisCache {
 
   private remove(key: string): void {
     const entry = this.cache.get(key);
+    if (!entry) return;
     this.cache.delete(key);
-    entry?.release?.();
-  }
-
-  private removeExpired(): void {
-    const now = Date.now();
-    for (const [key, entry] of [...this.cache]) {
-      if (now > entry.expiresAt) this.remove(key);
-    }
+    clearTimeout(entry.timer);
+    entry.release?.();
   }
 
   private findOldestKey(): string | undefined {

@@ -117,9 +117,6 @@ describe('batch results stay servable from the cache', () => {
   });
 
   it('a later analyze_video of a batched source still gets its images', async () => {
-    // The batch used to delete each item's frame dir as soon as it finished,
-    // while the cache entry pointing at those frames lived on — so this cache
-    // hit returned frameCount N with zero images.
     const { adapter, tempDirs } = recordingAdapter(clip);
     registerAdapter(adapter);
     const source = `/videos/batch-${Date.now()}.mp4`;

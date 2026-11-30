@@ -11,12 +11,13 @@ export async function createTempDir(prefix = 'mcp-video-'): Promise<string> {
   return dir;
 }
 
+/**
+ * Remove a temp dir. `rm` retries transient EBUSY/EPERM itself; if it still
+ * fails the dir stays registered, so the exit sweep tries again.
+ */
 export async function cleanupTempDir(dirPath: string): Promise<void> {
-  try {
-    await rm(dirPath, { recursive: true, force: true });
-  } finally {
-    activeTempDirs.delete(dirPath);
-  }
+  await rm(dirPath, { recursive: true, force: true, maxRetries: 3 });
+  activeTempDirs.delete(dirPath);
 }
 
 /**
@@ -132,14 +133,13 @@ export function persistentCacheDir(...segments: string[]): string {
 
 /**
  * Last-chance sweep of every temp dir still alive (e.g. frames held for the
- * analysis cache). SYNCHRONOUS on purpose: an 'exit' listener cannot wait for
- * a promise, so the async `rm()` this used to start never finished and every
- * dir outlived the process.
+ * analysis cache). Must stay synchronous: an 'exit' listener cannot wait for a
+ * promise, so an async `rm()` started here never finishes.
  */
 function cleanupAllTempDirs(): void {
   for (const dir of activeTempDirs) {
     try {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     } catch {
       // Best effort — nothing useful to do at exit.
     }
