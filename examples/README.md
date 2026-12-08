@@ -2,10 +2,7 @@
 
 ## Optional workflows
 
-- [Analyze, storyboard, and generate separately](analyze-storyboard-generate.md) -
-  A client-side recipe: mcp-video-analyzer reads an existing video; the user's
-  agent drafts a storyboard and, only with approval, calls a separate generation
-  provider. No generation functionality is added to this server.
+- [Analyze, storyboard, and generate separately](analyze-storyboard-generate.md) - A client-side recipe: mcp-video-analyzer reads an existing video; the user's agent drafts a storyboard and, only with approval, calls a separate generation provider. No generation functionality is added to this server.
 
 ## Recorded analysis outputs
 
