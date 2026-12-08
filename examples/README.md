@@ -1,5 +1,11 @@
 # Examples
 
+## Optional workflows
+
+- [Analyze, storyboard, and generate separately](analyze-storyboard-generate.md) - A client-side recipe: mcp-video-analyzer reads an existing video; the user's agent drafts a storyboard and, only with approval, calls a separate generation provider. No generation functionality is added to this server.
+
+## Recorded analysis outputs
+
 Real outputs from running mcp-video-analyzer tools against a public Loom demo video.
 
 **Source video:** [Boost In-App Demo Video](https://www.loom.com/share/bdebdfe44b294225ac718bad241a94fe) (2:55, by Josh Owens)
