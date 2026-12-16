@@ -25,6 +25,8 @@ import type { IVideoAdapter } from './adapter.interface.js';
 const INFO_MAX_BUFFER = 64 * 1024 * 1024;
 
 interface YtDlpInfo {
+  id?: string;
+  extractor_key?: string;
   title?: string;
   description?: string;
   duration?: number;
@@ -101,6 +103,8 @@ export class YtDlpAdapter implements IVideoAdapter {
       duration,
       durationFormatted: formatTimestamp(Math.floor(duration)),
       url,
+      videoId: info.id,
+      extractor: info.extractor_key,
       thumbnailUrl: info.thumbnail,
       width: info.width,
       height: info.height,
