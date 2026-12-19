@@ -121,6 +121,7 @@ Review tooling usually sees only the changed hunks, and this repo's review misse
 - **Cache root:** `MCP_CACHE_DIR` (absolute paths only) overrides the per-user cache dir that backs the tessdata cache and the CLI's default `--out`. Nothing reaps that location on Windows or Linux, so frames there persist until deleted; the dirs are created 0700 so the pile is at least private.
 - **Network destinations:** `MCP_ALLOW_PRIVATE_URLS` (default off; `1` allows loopback/private/LAN/`.local`/UNC destinations for operators who genuinely serve video off their own network). It never unlocks cloud metadata endpoints and never relaxes the http(s)-only scheme check — see the trust-boundary convention above.
 - **TwelveLabs:** `TWELVELABS_API_KEY` (opt-in Pegasus transcript/summary for direct URLs).
+- **SerpBase:** `SERPBASE_API_KEY` (opt-in YouTube transcript fallback when yt-dlp is missing or its caption fetch fails).
 
 ## Publishing
 

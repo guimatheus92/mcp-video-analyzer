@@ -36,7 +36,7 @@ these are the parts worth looking at:
 - path handling for downloads, temp files and sidecars written next to local
   videos (`MCP_WRITE_SIDECARS`);
 - credential handling for `YTDLP_COOKIES` / `YTDLP_COOKIES_FROM_BROWSER`,
-  `OPENAI_API_KEY` and `TWELVELABS_API_KEY` — these must never reach stdout,
+  `OPENAI_API_KEY`, `TWELVELABS_API_KEY` and `SERPBASE_API_KEY` — these must never reach stdout,
   a warning, or an analysis sidecar.
 
 Out of scope: vulnerabilities in `yt-dlp`, ffmpeg, whisper or any other

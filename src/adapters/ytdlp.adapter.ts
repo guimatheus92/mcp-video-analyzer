@@ -8,6 +8,7 @@ import type {
   IVideoComment,
   IVideoMetadata,
 } from '../types.js';
+import { fetchSerpBaseTranscript, serpBaseApiKey } from '../utils/serpbase.js';
 import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
 import { detectPlatform } from '../utils/url-detector.js';
 import { parseVtt } from '../utils/vtt-parser.js';
@@ -121,7 +122,21 @@ export class YtDlpAdapter implements IVideoAdapter {
    */
   async getTranscript(url: string): Promise<ITranscriptEntry[]> {
     const ytDlp = await findYtDlp();
-    if (!ytDlp) throw new Error(YTDLP_MISSING);
+    if (!ytDlp) {
+      // yt-dlp is an optional dependency; with a SerpBase key set, YouTube
+      // captions still have a source. Without the key (or when SerpBase has no
+      // transcript) the install hint is unchanged, with the SerpBase failure
+      // attached as the cause so it is not silently swallowed.
+      if (serpBaseApiKey()) {
+        try {
+          const transcript = await fetchSerpBaseTranscript(url);
+          if (transcript.length > 0) return transcript;
+        } catch (error: unknown) {
+          throw new Error(YTDLP_MISSING, { cause: error });
+        }
+      }
+      throw new Error(YTDLP_MISSING);
+    }
 
     const dir = await createTempDir('mcp-ytdlp-subs-');
     try {
@@ -157,6 +172,18 @@ export class YtDlpAdapter implements IVideoAdapter {
       if (vtt) return collapseRollingCaptions(parseVtt(vtt));
 
       if (pass2Error) {
+        // yt-dlp is installed but its caption fetch failed (age/login gated,
+        // bot check on a cloud IP, …): SerpBase is the second source before
+        // the error surfaces. Its own failure stays invisible here — the
+        // yt-dlp error is what the caller needs to see.
+        if (serpBaseApiKey()) {
+          try {
+            const transcript = await fetchSerpBaseTranscript(url);
+            if (transcript.length > 0) return transcript;
+          } catch {
+            // fall through to the yt-dlp error
+          }
+        }
         throw new Error(extractYtDlpError(pass2Error), { cause: pass2Error });
       }
       return [];
