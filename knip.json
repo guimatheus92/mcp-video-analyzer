@@ -1,6 +1,5 @@
 {
   "project": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"],
-  "ignoreDependencies": ["cheerio"],
   "rules": {
     "unlisted": "error",
     "binaries": "error",

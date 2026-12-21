@@ -154,6 +154,5 @@ Review tooling usually sees only the changed hunks, and this repo's review misse
 - `ffmpeg-static` — bundled ffmpeg binary for frame extraction
 - `puppeteer-core` — browser-based frame extraction fallback (no bundled browser)
 - `tesseract.js` — OCR text extraction from frames
-- `cheerio` — HTML parsing for adapter scraping
 - **Transitive security fixes: lockfile refresh first.** `npm audit fix` moves a vulnerable transitive to its patched version when that version is inside the parent's range — #81 fixed four October advisories that way, with `package.json` untouched. `overrides` comes after a refresh and a direct bump (CONTRIBUTING's escalation order) and only fixes this repo's audit (see "Reviewing a PR"). When an override is unavoidable, its floor is the advisory's first patched version.
 - **Regenerate the lockfile from main's lockfile** (`npm install` on a clean checkout), never from a `node_modules` that lacks registry metadata — that is how PR #79 dropped `resolved`/`integrity` from 419 of 541 packages. `src/lockfile.test.ts` (part of `npm run check`) fails on any entry npm would install unverified.
