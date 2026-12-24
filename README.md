@@ -307,6 +307,7 @@ This makes `analyze_videos` over thousands of files resumable, and lets an exter
 | **YouTube / Vimeo / TikTok / Instagram / X / Twitch / Dailymotion / Facebook / Bilibili** | Native captions (uploaded > auto-generated) or Whisper fallback | Yes (title, duration, uploader, views, chapters, upload date) | No | Yes (capped at 1080p) | yt-dlp installed; cookies for Instagram / age-restricted (see below) |
 | **Direct URL** (.mp4, .mov, .mkv, .webm, …) | No | Duration only | No | Yes | None |
 | **Direct URL + TwelveLabs** | Yes (Pegasus, best-effort) | Duration floor + title | No | Yes | `TWELVELABS_API_KEY` |
+| **YouTube + SerpBase** | Fallback when yt-dlp is missing or its caption fetch fails | via yt-dlp | No | via yt-dlp | `SERPBASE_API_KEY` |
 | **Local file** (absolute path or `file://` URI) | Sidecar `.vtt`/`.srt` or Whisper fallback | Probed via ffmpeg (duration, dims, codec, audio presence) | No | Yes | None |
 
 > **Loom frames**: transcript, metadata, and comments come straight from Loom's API with no extra tooling. Frame extraction is different — Loom serves most videos as separate video+audio streams, which only [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install yt-dlp`) fetches and merges. Merging uses the bundled `ffmpeg-static`, so no system ffmpeg is required. Without yt-dlp a direct-CDN fallback still covers some videos; when it can't, you get transcript + metadata + comments plus a warning explaining why frames are missing.
@@ -365,6 +366,12 @@ The biggest win is on the text-only paths: `get_transcript` and `get_metadata` r
 > **Long videos**: the summary and full transcript share a single capped completion (`max_tokens` = 16384), so for very long videos the transcript may be truncated. For multi-hour content, chunking by time window is the better approach.
 
 It's fully opt-in and non-breaking: when `TWELVELABS_API_KEY` is set the `TwelveLabsAdapter` handles direct video URLs (it registers the public URL with TwelveLabs — no upload); when it's unset, the `DirectAdapter` handles them exactly as before. Loom URLs are unaffected. Get a key at [playground.twelvelabs.io](https://playground.twelvelabs.io).
+
+### SerpBase YouTube transcripts (optional)
+
+Set the `SERPBASE_API_KEY` environment variable and YouTube URLs get a second transcript source: [SerpBase](https://serpbase.dev)'s `POST /youtube/transcripts` endpoint. It is only consulted **after** yt-dlp — when yt-dlp is not installed (it stays an optional dependency), or when yt-dlp is installed but the caption fetch failed (age/login gate, bot check on a cloud IP, …) and left no subtitle files. Entries map `start_seconds` → timestamps and `duration_seconds` → `endTime`, so `get_transcript` returns the same shape as the native-caption path. When the variable is unset, behavior is exactly as before.
+
+Each call costs 2 SerpBase credits (new accounts include 500 free credits); a failed request is not charged. The reply's `status` envelope is checked before `transcript` is read, so an HTTP 200 with `status: 1001` (bad key) or `1020` (no credits) surfaces as a warning with the `request_id` instead of an empty transcript. It covers single YouTube videos only; other yt-dlp platforms (Vimeo, TikTok, …) are unaffected. Get a key at [serpbase.dev](https://serpbase.dev).
 
 ### Transcription (Whisper fallback)
 
