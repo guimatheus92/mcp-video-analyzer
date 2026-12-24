@@ -111,6 +111,7 @@ describe('YtDlpAdapter', () => {
       expect(meta.creationTime).toBe('2024-01-15');
       expect(meta.width).toBe(1920);
       expect(meta.fps).toBe(30);
+      expect(meta.videoId).toBe('abc123XYZ');
     });
 
     it('rejects with an install hint when yt-dlp is missing', async () => {
