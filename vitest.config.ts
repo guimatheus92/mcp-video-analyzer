@@ -5,6 +5,9 @@ export default defineConfig({
     globals: true,
     pool: 'forks',
     passWithNoTests: true,
+    // A developer shell may have a real SerpBase key; unit tests must never
+    // spend its credits (the SerpBase suites stub their own key).
+    env: { SERPBASE_API_KEY: '' },
     include: ['src/**/*.test.ts', 'src/**/*.integration.test.ts'],
     exclude: ['test/smoke/**', 'test/e2e/**'],
     coverage: {

@@ -8,9 +8,9 @@ import type {
   IVideoComment,
   IVideoMetadata,
 } from '../types.js';
-import { fetchSerpBaseTranscript, serpBaseApiKey } from '../utils/serpbase.js';
+import { fetchSerpBaseTranscript, serpBaseApiKey, serpBaseFailureNote } from '../utils/serpbase.js';
 import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
-import { detectPlatform } from '../utils/url-detector.js';
+import { detectPlatform, extractYouTubeId } from '../utils/url-detector.js';
 import { parseVtt } from '../utils/vtt-parser.js';
 import {
   YTDLP_MISSING,
@@ -24,6 +24,17 @@ import type { IVideoAdapter } from './adapter.interface.js';
 
 /** YouTube -J payloads routinely exceed execFile's 1MB default buffer. */
 const INFO_MAX_BUFFER = 64 * 1024 * 1024;
+
+type SerpBaseFallback =
+  | { status: 'skipped' }
+  | { status: 'failed'; error: unknown }
+  | { status: 'ok'; transcript: ITranscriptEntry[] };
+
+/** Warnings read `error.message`, never `.cause` — keep the reason in the text. */
+function withSerpBaseNote(message: string, error: unknown): string {
+  const note = serpBaseFailureNote(error);
+  return note ? `${message} (SerpBase fallback failed: ${note})` : message;
+}
 
 interface YtDlpInfo {
   title?: string;
@@ -113,6 +124,21 @@ export class YtDlpAdapter implements IVideoAdapter {
   }
 
   /**
+   * One SerpBase attempt shared by the two fallback points below. Skipped for
+   * non-YouTube sources (this adapter also serves Vimeo, TikTok, …) and when no
+   * key is set, so neither ever reaches the API. Errors are returned, not
+   * thrown, so each call site decides how to surface them.
+   */
+  private async serpBaseFallback(url: string): Promise<SerpBaseFallback> {
+    if (!serpBaseApiKey() || !extractYouTubeId(url)) return { status: 'skipped' };
+    try {
+      return { status: 'ok', transcript: await fetchSerpBaseTranscript(url) };
+    } catch (error: unknown) {
+      return { status: 'failed', error };
+    }
+  }
+
+  /**
    * Native captions via yt-dlp: uploaded subtitles first, auto-generated as a
    * fallback (with rolling-window collapse). Returns [] only when yt-dlp exited
    * cleanly and produced no subtitle files (the video has no captions) — the
@@ -123,17 +149,16 @@ export class YtDlpAdapter implements IVideoAdapter {
   async getTranscript(url: string): Promise<ITranscriptEntry[]> {
     const ytDlp = await findYtDlp();
     if (!ytDlp) {
-      // yt-dlp is an optional dependency; with a SerpBase key set, YouTube
-      // captions still have a source. Without the key (or when SerpBase has no
-      // transcript) the install hint is unchanged, with the SerpBase failure
-      // attached as the cause so it is not silently swallowed.
-      if (serpBaseApiKey()) {
-        try {
-          const transcript = await fetchSerpBaseTranscript(url);
-          if (transcript.length > 0) return transcript;
-        } catch (error: unknown) {
-          throw new Error(YTDLP_MISSING, { cause: error });
-        }
+      // yt-dlp is an optional dependency; with a SerpBase key set and a
+      // YouTube URL, captions still have a source. A failed SerpBase call
+      // becomes the install hint's `cause` and is also named in its message,
+      // because warningReason() reads only `message`.
+      const fallback = await this.serpBaseFallback(url);
+      if (fallback.status === 'ok' && fallback.transcript.length > 0) return fallback.transcript;
+      if (fallback.status === 'failed') {
+        throw new Error(withSerpBaseNote(YTDLP_MISSING, fallback.error), {
+          cause: fallback.error,
+        });
       }
       throw new Error(YTDLP_MISSING);
     }
@@ -174,17 +199,16 @@ export class YtDlpAdapter implements IVideoAdapter {
       if (pass2Error) {
         // yt-dlp is installed but its caption fetch failed (age/login gated,
         // bot check on a cloud IP, …): SerpBase is the second source before
-        // the error surfaces. Its own failure stays invisible here — the
-        // yt-dlp error is what the caller needs to see.
-        if (serpBaseApiKey()) {
-          try {
-            const transcript = await fetchSerpBaseTranscript(url);
-            if (transcript.length > 0) return transcript;
-          } catch {
-            // fall through to the yt-dlp error
-          }
-        }
-        throw new Error(extractYtDlpError(pass2Error), { cause: pass2Error });
+        // the error surfaces. The yt-dlp error stays primary, and a SerpBase
+        // failure is appended to its message (not just `cause`) so the
+        // existing "Failed to fetch native transcript" warning shows it.
+        const fallback = await this.serpBaseFallback(url);
+        if (fallback.status === 'ok' && fallback.transcript.length > 0) return fallback.transcript;
+        const message = extractYtDlpError(pass2Error);
+        throw new Error(
+          fallback.status === 'failed' ? withSerpBaseNote(message, fallback.error) : message,
+          { cause: pass2Error },
+        );
       }
       return [];
     } finally {

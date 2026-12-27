@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIXTURES_DIR } from '../../test/helpers/index.js';
 import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
+import { warningReason } from '../utils/warnings.js';
 import { resetYtDlpLocator } from '../utils/ytdlp.js';
 import { YtDlpAdapter, collapseRollingCaptions } from './ytdlp.adapter.js';
 
@@ -261,6 +262,20 @@ describe('YtDlpAdapter', () => {
         stderr: 'ERROR: Sign in to confirm you are not a bot\n',
       });
     };
+    const captionedYtDlp = (_cmd: string, args: string[]): Promise<ExecResult> => {
+      if (args.includes('--version')) return ok();
+      if (args.includes('--skip-download')) {
+        const outBase = args[args.indexOf('-o') + 1];
+        writeFileSync(`${outBase}.en.vtt`, UPLOADED_VTT);
+        return ok();
+      }
+      throw new Error('unexpected');
+    };
+    const silentYtDlp = (_cmd: string, args: string[]): Promise<ExecResult> => {
+      if (args.includes('--version')) return ok();
+      if (args.includes('--skip-download')) return ok();
+      throw new Error('unexpected');
+    };
 
     beforeEach(() => {
       vi.stubEnv('SERPBASE_API_KEY', 'sb_test_key');
@@ -286,12 +301,28 @@ describe('YtDlpAdapter', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps the install hint when the SerpBase call also fails', async () => {
-      fetchMock.mockResolvedValue(serpBaseReply({ status: 1001, error: 'invalid API key' }));
+    it('names the SerpBase failure in the install hint, not only in cause', async () => {
+      fetchMock.mockResolvedValue(
+        serpBaseReply({ status: 1001, error: 'invalid API key', request_id: 'r-9' }),
+      );
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toContain('yt-dlp is not installed');
+      expect(error.message).toContain('status 1001');
+      expect(error.message).toContain('request_id r-9');
+      expect(error.message).not.toContain('sb_test_key');
+      expect(warningReason(error)).toContain('status 1001');
+      expect(error.cause).toBeInstanceOf(Error);
+    });
+
+    it('throws the plain install hint when SerpBase returns no transcript', async () => {
+      fetchMock.mockResolvedValue(serpBaseReply({ status: 0, transcript: [] }));
 
       const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
       expect(error.message).toContain('yt-dlp is not installed');
-      expect(String(error.cause)).toContain('status 1001');
+      expect(error.message).not.toContain('SerpBase');
+      expect(error.cause).toBeUndefined();
     });
 
     it('falls back to SerpBase when yt-dlp is installed but its caption fetch fails', async () => {
@@ -308,9 +339,32 @@ describe('YtDlpAdapter', () => {
       execHandler = failingYtDlp;
       fetchMock.mockResolvedValue(serpBaseReply({ status: 0, transcript: [] }));
 
-      await expect(adapter.getTranscript('https://youtu.be/abc123XYZ')).rejects.toThrow(
-        'Sign in to confirm you are not a bot',
-      );
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(error.message).toContain('Sign in to confirm you are not a bot');
+      expect(error.message).not.toContain('SerpBase');
+    });
+
+    it('appends the SerpBase failure to the yt-dlp error when the fallback fails too', async () => {
+      execHandler = failingYtDlp;
+      fetchMock.mockResolvedValue(serpBaseReply({ status: 1001, error: 'invalid API key' }));
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(error.message).toContain('Sign in to confirm you are not a bot');
+      expect(error.message).toContain('status 1001');
+      expect(warningReason(error)).toContain('status 1001');
+      expect(error.message).not.toContain('sb_test_key');
+    });
+
+    it('never calls SerpBase for a non-YouTube source', async () => {
+      const missing = await adapter.getTranscript('https://vimeo.com/12345').catch((e) => e);
+      expect(missing.message).toContain('yt-dlp is not installed');
+      expect(missing.message).not.toContain('SerpBase');
+
+      execHandler = failingYtDlp;
+      const failed = await adapter.getTranscript('https://vimeo.com/12345').catch((e) => e);
+      expect(failed.message).toContain('Sign in to confirm you are not a bot');
+      expect(failed.message).not.toContain('SerpBase');
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('never calls SerpBase without a key', async () => {
@@ -320,6 +374,21 @@ describe('YtDlpAdapter', () => {
       await expect(adapter.getTranscript('https://youtu.be/abc123XYZ')).rejects.toThrow(
         'Sign in to confirm you are not a bot',
       );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not spend credits when yt-dlp returns captions', async () => {
+      execHandler = captionedYtDlp;
+
+      const transcript = await adapter.getTranscript('https://youtu.be/abc123XYZ');
+      expect(transcript.map((e) => e.text)).toEqual(['Hello world', 'Second line']);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not spend credits when yt-dlp reports no captions', async () => {
+      execHandler = silentYtDlp;
+
+      expect(await adapter.getTranscript('https://youtu.be/abc123XYZ')).toEqual([]);
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });

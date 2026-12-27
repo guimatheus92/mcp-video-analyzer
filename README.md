@@ -371,7 +371,7 @@ It's fully opt-in and non-breaking: when `TWELVELABS_API_KEY` is set the `Twelve
 
 Set the `SERPBASE_API_KEY` environment variable and YouTube URLs get a second transcript source: [SerpBase](https://serpbase.dev)'s `POST /youtube/transcripts` endpoint. It is only consulted **after** yt-dlp — when yt-dlp is not installed (it stays an optional dependency), or when yt-dlp is installed but the caption fetch failed (age/login gate, bot check on a cloud IP, …) and left no subtitle files. Entries map `start_seconds` → timestamps and `duration_seconds` → `endTime`, so `get_transcript` returns the same shape as the native-caption path. When the variable is unset, behavior is exactly as before.
 
-Each call costs 2 SerpBase credits (new accounts include 500 free credits); a failed request is not charged. The reply's `status` envelope is checked before `transcript` is read, so an HTTP 200 with `status: 1001` (bad key) or `1020` (no credits) surfaces as a warning with the `request_id` instead of an empty transcript. It covers single YouTube videos only; other yt-dlp platforms (Vimeo, TikTok, …) are unaffected. Get a key at [serpbase.dev](https://serpbase.dev).
+Each call costs 2 SerpBase credits. The reply's `status` envelope is checked before `transcript` is read, so an HTTP 200 with `status: 1001` (bad key) or `1020` (no credits) surfaces as a warning carrying the status and `request_id` instead of an empty transcript. It covers single YouTube videos (`watch`, `shorts`, `live`, `youtu.be`) only — other yt-dlp platforms such as Vimeo and TikTok are unaffected — and it returns SerpBase's default caption track, so `WHISPER_LANGUAGE` is not forwarded to it. Get a key at [serpbase.dev](https://serpbase.dev).
 
 ### Transcription (Whisper fallback)
 
