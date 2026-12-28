@@ -121,6 +121,7 @@ Review tooling usually sees only the changed hunks, and this repo's review misse
 - **Cache root:** `MCP_CACHE_DIR` (absolute paths only) overrides the per-user cache dir that backs the tessdata cache and the CLI's default `--out`. Nothing reaps that location on Windows or Linux, so frames there persist until deleted; the dirs are created 0700 so the pile is at least private.
 - **Network destinations:** `MCP_ALLOW_PRIVATE_URLS` (default off; `1` allows loopback/private/LAN/`.local`/UNC destinations for operators who genuinely serve video off their own network). It never unlocks cloud metadata endpoints and never relaxes the http(s)-only scheme check — see the trust-boundary convention above.
 - **TwelveLabs:** `TWELVELABS_API_KEY` (opt-in Pegasus transcript/summary for direct URLs).
+- **SerpBase:** `SERPBASE_API_KEY` (opt-in YouTube transcript fallback when yt-dlp is missing or its caption fetch fails). Only the YouTube video id and `hl` are posted (never omit `hl`: without it the API returns an arbitrary language), and only for single-video YouTube URLs. **Never** read `transcript` before checking `status === 0`: HTTP 200 also carries error envelopes (1001 bad key, 1020 no credits). The key goes only in the `X-API-Key` header and must never appear in error text. Every call costs 2 credits, so the fallback never retries a request (a 1502 for `WHISPER_LANGUAGE`, which is free, moves on to `en`) and must stay behind the yt-dlp passes.
 
 ## Publishing
 

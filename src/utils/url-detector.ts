@@ -24,6 +24,16 @@ const YTDLP_PATTERNS: RegExp[] = [
   /^https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\/[BbAa][Vv][^/?#&]+/,
 ];
 
+// Video id of a single YouTube video URL, kept next to the YouTube entries in
+// YTDLP_PATTERNS so the two lists cannot drift apart. Playlists, channels and
+// `/embed/` pages are not single-video routes here (the adapter rejects them
+// before a transcript is fetched).
+const YOUTUBE_ID_PATTERNS: RegExp[] = [
+  /^https?:\/\/(?:www\.|m\.)?youtube\.com\/watch\?(?:.*&)?v=([\w-]+)/i, // watch?v=<id> (v= may follow other params)
+  /^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:shorts|live)\/([\w-]+)/i, // /shorts/<id> or /live/<id>
+  /^https?:\/\/youtu\.be\/([\w-]+)/i, // youtu.be/<id> short links
+];
+
 // Single source of truth for which extensions route to a video source (used by
 // both local files and direct URLs). The extension only gates detection —
 // ffmpeg does the actual demuxing, so most common containers work. `.ts` is
@@ -190,6 +200,17 @@ export function extractLoomId(url: string): string | null {
 
   const match = url.match(LOOM_PATTERN);
   return match ? match[1] : null;
+}
+
+/** Video id of a single YouTube video URL; null for any other source. */
+export function extractYouTubeId(url: string): string | null {
+  if (!url) return null;
+
+  for (const pattern of YOUTUBE_ID_PATTERNS) {
+    const match = url.match(pattern);
+    if (match?.[1]) return match[1];
+  }
+  return null;
 }
 
 /**

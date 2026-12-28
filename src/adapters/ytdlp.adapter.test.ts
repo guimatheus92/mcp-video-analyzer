@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIXTURES_DIR } from '../../test/helpers/index.js';
 import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
+import { warningReason } from '../utils/warnings.js';
 import { resetYtDlpLocator } from '../utils/ytdlp.js';
 import { YtDlpAdapter, collapseRollingCaptions } from './ytdlp.adapter.js';
 
@@ -74,6 +75,7 @@ describe('YtDlpAdapter', () => {
     vi.stubEnv('YTDLP_COOKIES', '');
     vi.stubEnv('YTDLP_COOKIES_FROM_BROWSER', '');
     vi.stubEnv('WHISPER_LANGUAGE', '');
+    vi.stubEnv('SERPBASE_API_KEY', '');
     resetYtDlpLocator();
   });
 
@@ -247,6 +249,163 @@ describe('YtDlpAdapter', () => {
       await expect(adapter.getTranscript('https://youtu.be/abc123')).rejects.toThrow(
         'yt-dlp is not installed',
       );
+    });
+  });
+
+  describe('getTranscript with a SerpBase fallback', () => {
+    const fetchMock = vi.fn();
+    const serpBaseReply = (payload: unknown) =>
+      new Response(JSON.stringify(payload), { headers: { 'Content-Type': 'application/json' } });
+    const failingYtDlp = (_cmd: string, args: string[]): Promise<ExecResult> => {
+      if (args.includes('--version')) return ok();
+      throw Object.assign(new Error('Command failed'), {
+        stderr: 'ERROR: Sign in to confirm you are not a bot\n',
+      });
+    };
+    const captionedYtDlp = (_cmd: string, args: string[]): Promise<ExecResult> => {
+      if (args.includes('--version')) return ok();
+      if (args.includes('--skip-download')) {
+        const outBase = args[args.indexOf('-o') + 1];
+        writeFileSync(`${outBase}.en.vtt`, UPLOADED_VTT);
+        return ok();
+      }
+      throw new Error('unexpected');
+    };
+    const silentYtDlp = (_cmd: string, args: string[]): Promise<ExecResult> => {
+      if (args.includes('--version')) return ok();
+      if (args.includes('--skip-download')) return ok();
+      throw new Error('unexpected');
+    };
+
+    beforeEach(() => {
+      vi.stubEnv('SERPBASE_API_KEY', 'sb_test_key');
+      vi.stubGlobal('fetch', fetchMock);
+      fetchMock.mockReset();
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('uses a SerpBase transcript when yt-dlp is missing', async () => {
+      fetchMock.mockResolvedValue(
+        serpBaseReply({
+          status: 0,
+          request_id: 'r-1',
+          transcript: [{ start_seconds: 1.36, duration_seconds: 2, text: 'from SerpBase' }],
+        }),
+      );
+
+      const transcript = await adapter.getTranscript('https://youtu.be/abc123XYZ');
+      expect(transcript).toEqual([{ time: '0:01', endTime: '0:03', text: 'from SerpBase' }]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('names the SerpBase failure in the install hint, not only in cause', async () => {
+      fetchMock.mockResolvedValue(
+        serpBaseReply({ status: 1001, error: 'invalid API key', request_id: 'r-9' }),
+      );
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toContain('yt-dlp is not installed');
+      expect(error.message).toContain('status 1001');
+      expect(error.message).toContain('request_id r-9');
+      expect(error.message).not.toContain('sb_test_key');
+      expect(warningReason(error)).toContain('status 1001');
+      expect(error.cause).toBeInstanceOf(Error);
+    });
+
+    it('throws the plain install hint when SerpBase returns no transcript', async () => {
+      fetchMock.mockResolvedValue(serpBaseReply({ status: 0, transcript: [] }));
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(error.message).toContain('yt-dlp is not installed');
+      expect(error.message).not.toContain('SerpBase');
+      expect(error.cause).toBeUndefined();
+    });
+
+    it('falls back to SerpBase when yt-dlp is installed but its caption fetch fails', async () => {
+      execHandler = failingYtDlp;
+      fetchMock.mockResolvedValue(
+        serpBaseReply({ status: 0, transcript: [{ start_seconds: 5, text: 'after fallback' }] }),
+      );
+
+      const transcript = await adapter.getTranscript('https://youtu.be/abc123XYZ');
+      expect(transcript).toEqual([{ time: '0:05', text: 'after fallback' }]);
+    });
+
+    it('keeps the yt-dlp error when SerpBase has no transcript either', async () => {
+      execHandler = failingYtDlp;
+      fetchMock.mockResolvedValue(serpBaseReply({ status: 0, transcript: [] }));
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(error.message).toContain('Sign in to confirm you are not a bot');
+      expect(error.message).not.toContain('SerpBase');
+    });
+
+    it('names the SerpBase failure with the yt-dlp error when the fallback fails too', async () => {
+      execHandler = failingYtDlp;
+      fetchMock.mockResolvedValue(serpBaseReply({ status: 1001, error: 'invalid API key' }));
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(error.message).toContain('Sign in to confirm you are not a bot');
+      expect(error.message).toContain('status 1001');
+      expect(warningReason(error)).toContain('status 1001');
+      expect(error.message).not.toContain('sb_test_key');
+    });
+
+    it("keeps the SerpBase failure visible behind yt-dlp's full-length bot-check error", async () => {
+      // Verbatim yt-dlp stderr: longer than warningReason()'s 300-char cap, so
+      // anything placed after it never reaches the user.
+      const stderr =
+        'ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies. Also see  https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  for tips on effectively exporting YouTube cookies\n';
+      execHandler = (_cmd, args) => {
+        if (args.includes('--version')) return ok();
+        throw Object.assign(new Error('Command failed'), { stderr });
+      };
+      fetchMock.mockResolvedValue(serpBaseReply({ status: 1001, request_id: 'r-9' }));
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(warningReason(error)).toContain('status 1001, request_id r-9');
+      expect(warningReason(error)).toContain('Sign in to confirm');
+    });
+
+    it('never calls SerpBase for a non-YouTube source', async () => {
+      const missing = await adapter.getTranscript('https://vimeo.com/12345').catch((e) => e);
+      expect(missing.message).toContain('yt-dlp is not installed');
+      expect(missing.message).not.toContain('SerpBase');
+
+      execHandler = failingYtDlp;
+      const failed = await adapter.getTranscript('https://vimeo.com/12345').catch((e) => e);
+      expect(failed.message).toContain('Sign in to confirm you are not a bot');
+      expect(failed.message).not.toContain('SerpBase');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('never calls SerpBase without a key', async () => {
+      vi.stubEnv('SERPBASE_API_KEY', '');
+      execHandler = failingYtDlp;
+
+      await expect(adapter.getTranscript('https://youtu.be/abc123XYZ')).rejects.toThrow(
+        'Sign in to confirm you are not a bot',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not spend credits when yt-dlp returns captions', async () => {
+      execHandler = captionedYtDlp;
+
+      const transcript = await adapter.getTranscript('https://youtu.be/abc123XYZ');
+      expect(transcript.map((e) => e.text)).toEqual(['Hello world', 'Second line']);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not spend credits when yt-dlp reports no captions', async () => {
+      execHandler = silentYtDlp;
+
+      expect(await adapter.getTranscript('https://youtu.be/abc123XYZ')).toEqual([]);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 

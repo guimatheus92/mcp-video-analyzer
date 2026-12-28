@@ -8,8 +8,9 @@ import type {
   IVideoComment,
   IVideoMetadata,
 } from '../types.js';
+import { fetchSerpBaseTranscript, serpBaseApiKey, serpBaseFailureNote } from '../utils/serpbase.js';
 import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
-import { detectPlatform } from '../utils/url-detector.js';
+import { detectPlatform, extractYouTubeId } from '../utils/url-detector.js';
 import { parseVtt } from '../utils/vtt-parser.js';
 import {
   YTDLP_MISSING,
@@ -23,6 +24,21 @@ import type { IVideoAdapter } from './adapter.interface.js';
 
 /** YouTube -J payloads routinely exceed execFile's 1MB default buffer. */
 const INFO_MAX_BUFFER = 64 * 1024 * 1024;
+
+type SerpBaseFallback =
+  | { status: 'skipped' }
+  | { status: 'failed'; error: unknown }
+  | { status: 'ok'; transcript: ITranscriptEntry[] };
+
+/**
+ * Warnings read `error.message`, never `.cause`, and warningReason() cuts the
+ * tail at 300 chars. yt-dlp's bot-check error alone exceeds that, so the note
+ * goes first.
+ */
+function withSerpBaseNote(message: string, error: unknown): string {
+  const note = serpBaseFailureNote(error);
+  return note ? `SerpBase fallback failed (${note}). ${message}` : message;
+}
 
 interface YtDlpInfo {
   title?: string;
@@ -112,6 +128,21 @@ export class YtDlpAdapter implements IVideoAdapter {
   }
 
   /**
+   * One SerpBase attempt shared by the two fallback points below. Skipped for
+   * non-YouTube sources (this adapter also serves Vimeo, TikTok, …) and when no
+   * key is set, so neither ever reaches the API. Errors are returned, not
+   * thrown, so each call site decides how to surface them.
+   */
+  private async serpBaseFallback(url: string): Promise<SerpBaseFallback> {
+    if (!serpBaseApiKey() || !extractYouTubeId(url)) return { status: 'skipped' };
+    try {
+      return { status: 'ok', transcript: await fetchSerpBaseTranscript(url) };
+    } catch (error: unknown) {
+      return { status: 'failed', error };
+    }
+  }
+
+  /**
    * Native captions via yt-dlp: uploaded subtitles first, auto-generated as a
    * fallback (with rolling-window collapse). Returns [] only when yt-dlp exited
    * cleanly and produced no subtitle files (the video has no captions) — the
@@ -121,7 +152,20 @@ export class YtDlpAdapter implements IVideoAdapter {
    */
   async getTranscript(url: string): Promise<ITranscriptEntry[]> {
     const ytDlp = await findYtDlp();
-    if (!ytDlp) throw new Error(YTDLP_MISSING);
+    if (!ytDlp) {
+      // yt-dlp is an optional dependency; with a SerpBase key set and a
+      // YouTube URL, captions still have a source. A failed SerpBase call
+      // becomes the install hint's `cause` and is also named in its message,
+      // because warningReason() reads only `message`.
+      const fallback = await this.serpBaseFallback(url);
+      if (fallback.status === 'ok' && fallback.transcript.length > 0) return fallback.transcript;
+      if (fallback.status === 'failed') {
+        throw new Error(withSerpBaseNote(YTDLP_MISSING, fallback.error), {
+          cause: fallback.error,
+        });
+      }
+      throw new Error(YTDLP_MISSING);
+    }
 
     const dir = await createTempDir('mcp-ytdlp-subs-');
     try {
@@ -157,7 +201,18 @@ export class YtDlpAdapter implements IVideoAdapter {
       if (vtt) return collapseRollingCaptions(parseVtt(vtt));
 
       if (pass2Error) {
-        throw new Error(extractYtDlpError(pass2Error), { cause: pass2Error });
+        // yt-dlp is installed but its caption fetch failed (age/login gated,
+        // bot check on a cloud IP, …): SerpBase is the second source before
+        // the error surfaces. The yt-dlp error stays the `cause`, and a SerpBase
+        // failure is named ahead of its message so the existing "Failed to
+        // fetch native transcript" warning shows it.
+        const fallback = await this.serpBaseFallback(url);
+        if (fallback.status === 'ok' && fallback.transcript.length > 0) return fallback.transcript;
+        const message = extractYtDlpError(pass2Error);
+        throw new Error(
+          fallback.status === 'failed' ? withSerpBaseNote(message, fallback.error) : message,
+          { cause: pass2Error },
+        );
       }
       return [];
     } finally {
