@@ -30,10 +30,14 @@ type SerpBaseFallback =
   | { status: 'failed'; error: unknown }
   | { status: 'ok'; transcript: ITranscriptEntry[] };
 
-/** Warnings read `error.message`, never `.cause` — keep the reason in the text. */
+/**
+ * Warnings read `error.message`, never `.cause`, and warningReason() cuts the
+ * tail at 300 chars. yt-dlp's bot-check error alone exceeds that, so the note
+ * goes first.
+ */
 function withSerpBaseNote(message: string, error: unknown): string {
   const note = serpBaseFailureNote(error);
-  return note ? `${message} (SerpBase fallback failed: ${note})` : message;
+  return note ? `SerpBase fallback failed (${note}). ${message}` : message;
 }
 
 interface YtDlpInfo {
@@ -199,9 +203,9 @@ export class YtDlpAdapter implements IVideoAdapter {
       if (pass2Error) {
         // yt-dlp is installed but its caption fetch failed (age/login gated,
         // bot check on a cloud IP, …): SerpBase is the second source before
-        // the error surfaces. The yt-dlp error stays primary, and a SerpBase
-        // failure is appended to its message (not just `cause`) so the
-        // existing "Failed to fetch native transcript" warning shows it.
+        // the error surfaces. The yt-dlp error stays the `cause`, and a SerpBase
+        // failure is named ahead of its message so the existing "Failed to
+        // fetch native transcript" warning shows it.
         const fallback = await this.serpBaseFallback(url);
         if (fallback.status === 'ok' && fallback.transcript.length > 0) return fallback.transcript;
         const message = extractYtDlpError(pass2Error);

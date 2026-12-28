@@ -73,7 +73,7 @@ describe('fetchSerpBaseTranscript', () => {
       'X-API-Key': 'sb_test_key',
     });
     expect(init.redirect).toBe('error');
-    expect(JSON.parse(String(init.body))).toEqual({ id: 'dQw4w9WgXcQ' });
+    expect(JSON.parse(String(init.body))).toEqual({ id: 'dQw4w9WgXcQ', hl: 'en' });
 
     expect(entries).toEqual([
       { time: '0:01', endTime: '0:03', text: '[♪♪♪]' },
@@ -93,7 +93,7 @@ describe('fetchSerpBaseTranscript', () => {
     await fetchSerpBaseTranscript(url);
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body))).toEqual({ id: expectedId });
+    expect(JSON.parse(String(init.body))).toEqual({ id: expectedId, hl: 'en' });
   });
 
   it.each([
@@ -156,6 +156,39 @@ describe('fetchSerpBaseTranscript', () => {
     await expect(fetchSerpBaseTranscript('https://youtu.be/abc123XYZ')).rejects.toThrow(
       'no transcript array',
     );
+  });
+
+  it('asks for WHISPER_LANGUAGE first, then en when that track is unreadable', async () => {
+    vi.stubEnv('WHISPER_LANGUAGE', 'pt');
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ status: 1502, error: 'internal server error' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ status: 0, transcript: [{ start_seconds: 1, text: 'hello' }] }),
+      );
+
+    await expect(fetchSerpBaseTranscript('https://youtu.be/dQw4w9WgXcQ')).resolves.toHaveLength(1);
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).hl);
+    expect(sent).toEqual(['pt', 'en']);
+  });
+
+  it('does not try a second language after an account error', async () => {
+    vi.stubEnv('WHISPER_LANGUAGE', 'pt');
+    fetchMock.mockResolvedValue(jsonResponse({ status: 1001, error: 'invalid API key' }));
+
+    await expect(fetchSerpBaseTranscript('https://youtu.be/dQw4w9WgXcQ')).rejects.toThrow('1001');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins multi-line cues with a space, like the VTT path', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        status: 0,
+        transcript: [{ start_seconds: 1, text: 'front of the\nelephants' }],
+      }),
+    );
+
+    const [entry] = await fetchSerpBaseTranscript('https://youtu.be/dQw4w9WgXcQ');
+    expect(entry.text).toBe('front of the elephants');
   });
 
   it('surfaces a non-JSON error body', async () => {

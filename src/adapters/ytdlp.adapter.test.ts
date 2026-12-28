@@ -344,7 +344,7 @@ describe('YtDlpAdapter', () => {
       expect(error.message).not.toContain('SerpBase');
     });
 
-    it('appends the SerpBase failure to the yt-dlp error when the fallback fails too', async () => {
+    it('names the SerpBase failure with the yt-dlp error when the fallback fails too', async () => {
       execHandler = failingYtDlp;
       fetchMock.mockResolvedValue(serpBaseReply({ status: 1001, error: 'invalid API key' }));
 
@@ -353,6 +353,22 @@ describe('YtDlpAdapter', () => {
       expect(error.message).toContain('status 1001');
       expect(warningReason(error)).toContain('status 1001');
       expect(error.message).not.toContain('sb_test_key');
+    });
+
+    it("keeps the SerpBase failure visible behind yt-dlp's full-length bot-check error", async () => {
+      // Verbatim yt-dlp stderr: longer than warningReason()'s 300-char cap, so
+      // anything placed after it never reaches the user.
+      const stderr =
+        'ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies. Also see  https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  for tips on effectively exporting YouTube cookies\n';
+      execHandler = (_cmd, args) => {
+        if (args.includes('--version')) return ok();
+        throw Object.assign(new Error('Command failed'), { stderr });
+      };
+      fetchMock.mockResolvedValue(serpBaseReply({ status: 1001, request_id: 'r-9' }));
+
+      const error = await adapter.getTranscript('https://youtu.be/abc123XYZ').catch((e) => e);
+      expect(warningReason(error)).toContain('status 1001, request_id r-9');
+      expect(warningReason(error)).toContain('Sign in to confirm');
     });
 
     it('never calls SerpBase for a non-YouTube source', async () => {

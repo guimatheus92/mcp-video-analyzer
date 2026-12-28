@@ -11,11 +11,13 @@ import { extractYouTubeId } from './url-detector.js';
  * before. With the key set, the video id is sent to api.serpbase.dev.
  *
  * Contract, live-verified 2026-12-18 (2 credits per call):
- *   POST https://api.serpbase.dev/youtube/transcripts   {"id":"<video id>"}
+ *   POST https://api.serpbase.dev/youtube/transcripts   {"id":"<video id>","hl":"en"}
  *   X-API-Key header (a query-string key is rejected)
  *   -> {"status":0,"request_id":"…","credits_charged":2,
  *       "transcript":[{"start_seconds":1.36,"duration_seconds":1.68,
  *                      "language":"en","text":"…"}]}
+ * Always send `hl`: without it the reply is an arbitrary track (Afrikaans for an
+ * English talk, in the vendor's own test). A language the video lacks is 1502.
  * HTTP 200 alone is not success: the envelope's `status` decides (1000 params,
  * 1001 key, 1020 no credits, 1029 rate limited, 1502/1504 source unreadable).
  * A server-side error envelope reports `credits_charged: 0`. A non-zero
@@ -28,6 +30,8 @@ const SERPBASE_API_BASE = 'https://api.serpbase.dev';
 const DEFAULT_TIMEOUT_MS = 60_000;
 // Remote envelope fields end up in user-facing warnings — keep them short.
 const MAX_REMOTE_FIELD = 80;
+/** Source unreadable, which includes "no caption track in this language". */
+const STATUS_SOURCE_UNREADABLE = 1502;
 
 /** Override for tests; production uses the 60s default. */
 function serpBaseTimeoutMs(): number {
@@ -110,7 +114,7 @@ function parseTranscriptRows(payload: Record<string, unknown>): ITranscriptEntry
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const record = row as Record<string, unknown>;
-    const text = typeof record.text === 'string' ? record.text.trim() : '';
+    const text = typeof record.text === 'string' ? record.text.replace(/\s+/g, ' ').trim() : '';
     const start = toFiniteNumber(record.start_seconds);
     if (!text || start === null || start < 0) continue;
     const entry: ITranscriptEntry = { time: formatTimestamp(start), text };
@@ -129,7 +133,9 @@ function parseTranscriptRows(payload: Record<string, unknown>): ITranscriptEntry
 }
 
 /**
- * Fetch the transcript for a YouTube URL from SerpBase.
+ * Fetch the transcript for a YouTube URL from SerpBase, in WHISPER_LANGUAGE
+ * when set and otherwise English: the same preference as the yt-dlp path. Only
+ * an unreadable track (not charged) moves on to the next language.
  *
  * Throws on a missing key, a non-YouTube URL, a non-zero envelope status, a
  * non-JSON body, a status-0 reply without a transcript array, a timeout after
@@ -141,6 +147,20 @@ export async function fetchSerpBaseTranscript(url: string): Promise<ITranscriptE
   const id = extractYouTubeId(url);
   if (!id) throw new Error('SerpBase transcripts cover single YouTube videos only');
 
+  const preferred = process.env.WHISPER_LANGUAGE?.trim();
+  if (preferred && preferred !== 'en') {
+    try {
+      return await requestTranscript(id, preferred, key);
+    } catch (error: unknown) {
+      const unreadable =
+        error instanceof SerpBaseError && error.envelopeStatus === STATUS_SOURCE_UNREADABLE;
+      if (!unreadable) throw error;
+    }
+  }
+  return requestTranscript(id, 'en', key);
+}
+
+async function requestTranscript(id: string, hl: string, key: string): Promise<ITranscriptEntry[]> {
   const timeoutMs = serpBaseTimeoutMs();
   const controller = new AbortController();
   const timer = setTimeout(
@@ -151,7 +171,7 @@ export async function fetchSerpBaseTranscript(url: string): Promise<ITranscriptE
     const response = await fetch(`${SERPBASE_API_BASE}/youtube/transcripts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ id, hl }),
       // Credentialed request: a redirect must never forward X-API-Key to
       // another origin, and undici would carry the custom header with it.
       redirect: 'error',
