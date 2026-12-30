@@ -42,7 +42,7 @@ Run the one-shot CLI via Bash (first run downloads the npm package — slow is n
 npx -y mcp-video-analyzer@latest analyze "<video-url-or-path>"
 ```
 
-stdout is a single JSON document: `metadata`, `transcript` (timestamped entries), `ocrResults` (on-screen text), `timeline`, `warnings`, and `frames` — an array of `{ time, filePath, mimeType }` pointing to JPEG key frames on disk. Then:
+stdout is a single JSON document: `metadata`, `transcript` (timestamped entries), `ocrResults` (on-screen text), `timeline`, `warnings`, and `frames` — an array of `{ time, filePath, mimeType }` pointing to JPEG key frames on disk. For links read through yt-dlp, `metadata` may also carry `videoId` (the platform's own id for the video) and `extractor` (the yt-dlp extractor that resolved it, e.g. `TikTok`). Both are optional and absent for other sources; `metadata.url` stays the link you passed in. Then:
 
 1. Parse the JSON from stdout.
 2. Read the `frames[].filePath` images (in parallel) when the question needs visuals.

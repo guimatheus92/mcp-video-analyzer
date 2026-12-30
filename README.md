@@ -114,6 +114,8 @@ npx -y mcp-video-analyzer@latest analyze "https://youtu.be/jNQXAC9IVRw"
 
 stdout is a single JSON document — `metadata`, `transcript`, `ocrResults`, `timeline`, `warnings`, `frameCount`, and `frames` as `{ time, filePath, mimeType }` entries pointing at JPEG key frames copied to `--out` (default: the per-user cache dir — `%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux — under `mcp-video-analyzer/<url-hash>/`; set `MCP_CACHE_DIR` to an absolute path to relocate it). Unlike the temp dir this used to live in, nothing reaps that location, so frames persist until you delete them — the directories are created `0700`. Progress streams on stderr, so `stdout` can be piped straight into a JSON parser. Partial failures land in `warnings` with exit code 0; only hard failures exit 1.
 
+For links read through yt-dlp, `metadata` may also carry `videoId` (the platform's own id for the video) and `extractor` (the yt-dlp extractor that resolved it, e.g. `TikTok`). Both are optional and absent for other sources; `metadata.url` stays the link you passed in.
+
 | Flag | Description |
 |------|-------------|
 | `--detail <level>` | `brief` (metadata + transcript, no frames), `standard` (default), `detailed` |

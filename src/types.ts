@@ -19,7 +19,7 @@ export interface IVideoMetadata {
   durationFormatted: string;
   url: string;
   // The platform's own id for the video and the yt-dlp extractor that resolved it
-  // (e.g. a short share link resolves to the full TikTok id). Set by the yt-dlp adapter.
+  // (e.g. `TikTok`), so a caller can confirm which video was read. Set by the yt-dlp adapter.
   videoId?: string;
   extractor?: string;
   thumbnailUrl?: string;
