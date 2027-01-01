@@ -18,6 +18,8 @@ npx -y mcp-video-analyzer@latest analyze "<video-url-or-path>"
 
 stdout is a single JSON document (`metadata`, `transcript`, `ocrResults`, `timeline`, `warnings`, and `frames` as `{ time, filePath, mimeType }` → JPEG key frames on disk). Progress goes to stderr. Read the frame images for visual questions; answer with timestamps. `analyze --help` lists all flags.
 
+For links read through yt-dlp, `metadata` may also carry `videoId` (the platform's own id for the video) and `extractor` (the yt-dlp extractor that resolved it, e.g. `TikTok`). Both are optional and absent for other sources; `metadata.url` stays the link you passed in.
+
 ## MCP alternative
 
 If your agent supports MCP, register the stdio server instead — richer tool set (`analyze_video`, `analyze_moment`, `get_transcript`, `get_metadata`, `get_frames`, `get_frame_at`, `get_frame_burst`, `analyze_videos`) with frames returned inline:

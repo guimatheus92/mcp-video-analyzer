@@ -41,6 +41,8 @@ function withSerpBaseNote(message: string, error: unknown): string {
 }
 
 interface YtDlpInfo {
+  id?: string;
+  extractor_key?: string;
   title?: string;
   description?: string;
   duration?: number;
@@ -117,6 +119,8 @@ export class YtDlpAdapter implements IVideoAdapter {
       duration,
       durationFormatted: formatTimestamp(Math.floor(duration)),
       url,
+      videoId: info.id,
+      extractor: info.extractor_key,
       thumbnailUrl: info.thumbnail,
       width: info.width,
       height: info.height,

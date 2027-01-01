@@ -1,5 +1,6 @@
 {
   "id": "abc123XYZ",
+  "extractor_key": "Youtube",
   "title": "Sample YouTube Video",
   "description": "A short sample description.",
   "duration": 212,
