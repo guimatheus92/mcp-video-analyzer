@@ -10,8 +10,8 @@ export default defineConfig({
     pool: 'forks',
     include: ['test/e2e/**/*.e2e.test.ts'],
     // e2e runs real yt-dlp against YouTube: never let a key in the shell route
-    // a failed caption fetch to a billed SerpBase call (and hide regressions).
-    env: { SERPBASE_API_KEY: '' },
+    // a failed fetch to a billed SerpBase or Apify call (and hide regressions).
+    env: { SERPBASE_API_KEY: '', APIFY_TOKEN: '' },
     // Above the 300s yt-dlp download ceiling in YtDlpAdapter.downloadVideo,
     // plus room for frame extraction and a cold-runner tessdata fetch. At
     // 120s a slow-but-working download died on vitest's timeout instead of
