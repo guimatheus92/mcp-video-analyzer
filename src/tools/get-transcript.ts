@@ -3,6 +3,7 @@ import { UserError } from 'fastmcp';
 import { z } from 'zod';
 import { getAdapter } from '../adapters/adapter.interface.js';
 import { extractAudioTrack, transcribeAudio } from '../processors/audio-transcriber.js';
+import { apifyFallback, apifyFallbackApplies } from '../utils/apify.js';
 import { createProgressReporter } from '../utils/progress.js';
 import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
 import { isVideoSource, sourceRejectionMessage } from '../utils/url-detector.js';
@@ -119,6 +120,12 @@ Supports: Loom (loom.com/share/...), YouTube/Vimeo/TikTok/Instagram/X/Twitch/Dai
                   'Transcript generated via Whisper fallback (no native transcript available).',
                 );
               }
+            } else if (apifyFallbackApplies(url)) {
+              // Last resort, opt-in and paid: neither captions nor a file for Whisper.
+              await progress(65, 'yt-dlp could not fetch this video, trying Apify...');
+              transcript = await apifyFallback(url, transcribeOpts.language, (w) =>
+                warnings.push(w),
+              );
             }
           } catch (e: unknown) {
             // Not critical — but silence here meant a caller with no transcript
