@@ -22,6 +22,7 @@
   ],
   "type": "module",
   "scripts": {
+    "audit:mcp": "npx --yes agent-config-guard@0.1.2 scan .mcp.json --fail-on warning",
     "build": "tsc",
     "prepare": "npm run build",
     "dev": "npx fastmcp dev src/index.ts",

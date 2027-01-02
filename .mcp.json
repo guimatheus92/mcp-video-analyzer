@@ -2,7 +2,7 @@
   "mcpServers": {
     "video-analyzer": {
       "command": "npx",
-      "args": ["-y", "mcp-video-analyzer@latest"]
+      "args": ["-y", "mcp-video-analyzer@0.13.0"]
     }
   }
 }
