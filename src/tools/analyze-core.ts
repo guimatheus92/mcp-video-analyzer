@@ -28,6 +28,7 @@ import type { FrameOriginals } from '../processors/image-optimizer.js';
 import type { IAnalysisResult, IVideoMetadata } from '../types.js';
 import { readAnalysisSidecar, writeAnalysisSidecars } from '../utils/analysis-sidecar.js';
 import type { ResultDefiningParams } from '../utils/analysis-sidecar.js';
+import { apifyFallback, apifyFallbackApplies } from '../utils/apify.js';
 import { AnalysisCache, cacheKey } from '../utils/cache.js';
 import { filterAnalysisResult } from '../utils/field-filter.js';
 import type { AnalysisField } from '../utils/field-filter.js';
@@ -467,6 +468,15 @@ async function runAnalysisPipeline(
         // as a breakage for every video-only clip.
         warnings.push(warningReason(e));
       }
+    }
+
+    // Last resort, opt-in and paid: neither captions nor a file for Whisper.
+    if (result.transcript.length === 0 && !videoPath && apifyFallbackApplies(url)) {
+      await progress(97, 'yt-dlp could not fetch this video, trying Apify...');
+      const fallback = await apifyFallback(url, params.transcribe.language, (w) =>
+        warnings.push(w),
+      );
+      result.transcript = fallback.slice(0, config.transcriptMaxEntries ?? undefined);
     }
 
     if (result.transcript.length === 0) {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   detectPlatform,
   extractLoomId,
+  isSocialVideoUrl,
   isVideoSource,
   sourceRejectionMessage,
   toLocalPath,
@@ -344,6 +345,37 @@ describe('isVideoSource', () => {
 
   it('rejects empty string', () => {
     expect(isVideoSource('')).toBe(false);
+  });
+});
+
+describe('isSocialVideoUrl', () => {
+  it.each([
+    'https://www.tiktok.com/@creator/video/7722252020626853151',
+    'https://www.instagram.com/reel/AbC123/?igsh=xyz',
+    'https://instagram.com/p/AbC123/',
+    'https://x.com/user/status/1234567890',
+    'https://mobile.twitter.com/user/status/1234567890',
+    'https://www.facebook.com/reel/1234567890',
+    'https://m.facebook.com/watch/?v=1234567890',
+    'https://fb.watch/AbC123/',
+  ])('accepts %s', (url) => {
+    expect(isSocialVideoUrl(url)).toBe(true);
+  });
+
+  it.each([
+    'https://www.youtube.com/watch?v=abc123XYZ',
+    'https://youtu.be/abc123XYZ',
+    'https://vimeo.com/12345',
+    'https://clips.twitch.tv/SomeClip',
+    'https://www.loom.com/share/abc123def456',
+    'https://example.com/video.mp4',
+    'https://example.com/https://x.com/user/status/1.mp4',
+    'https://www.tiktok.com/@creator',
+    'https://www.instagram.com/stories/creator/1234567890/',
+    'https://x.com.example.com/user/status/1234567890',
+    '/videos/clip.mp4',
+  ])('rejects %s', (url) => {
+    expect(isSocialVideoUrl(url)).toBe(false);
   });
 });
 

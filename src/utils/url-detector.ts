@@ -34,6 +34,12 @@ const YOUTUBE_ID_PATTERNS: RegExp[] = [
   /^https?:\/\/youtu\.be\/([\w-]+)/i, // youtu.be/<id> short links
 ];
 
+// The sites in YTDLP_PATTERNS that the Apify transcript fallback can read. Only
+// the host is listed here; that the page is a single video stays decided by
+// YTDLP_PATTERNS, so the two cannot drift apart.
+const SOCIAL_VIDEO_HOST =
+  /^https?:\/\/(?:(?:\w+\.)?(?:tiktok|instagram|twitter|x|facebook)\.com|fb\.watch)\//i;
+
 // Single source of truth for which extensions route to a video source (used by
 // both local files and direct URLs). The extension only gates detection —
 // ffmpeg does the actual demuxing, so most common containers work. `.ts` is
@@ -211,6 +217,11 @@ export function extractYouTubeId(url: string): string | null {
     if (match?.[1]) return match[1];
   }
   return null;
+}
+
+/** True for a single TikTok, Instagram, X or Facebook video page. */
+export function isSocialVideoUrl(url: string): boolean {
+  return detectPlatform(url) === 'ytdlp' && SOCIAL_VIDEO_HOST.test(url);
 }
 
 /**

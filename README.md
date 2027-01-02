@@ -308,6 +308,7 @@ This makes `analyze_videos` over thousands of files resumable, and lets an exter
 | **Direct URL** (.mp4, .mov, .mkv, .webm, …) | No | Duration only | No | Yes | None |
 | **Direct URL + TwelveLabs** | Yes (Pegasus, best-effort) | Duration floor + title | No | Yes | `TWELVELABS_API_KEY` |
 | **YouTube + SerpBase** | Fallback when yt-dlp is missing or its caption fetch fails | via yt-dlp | No | via yt-dlp | `SERPBASE_API_KEY` |
+| **TikTok / Instagram / X / Facebook + Apify** | Last resort when yt-dlp delivers neither captions nor the video | via yt-dlp | No | via yt-dlp | `APIFY_TOKEN` |
 | **Local file** (absolute path or `file://` URI) | Sidecar `.vtt`/`.srt` or Whisper fallback | Probed via ffmpeg (duration, dims, codec, audio presence) | No | Yes | None |
 
 > **Loom frames**: transcript, metadata, and comments come straight from Loom's API with no extra tooling. Frame extraction is different — Loom serves most videos as separate video+audio streams, which only [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install yt-dlp`) fetches and merges. Merging uses the bundled `ffmpeg-static`, so no system ffmpeg is required. Without yt-dlp a direct-CDN fallback still covers some videos; when it can't, you get transcript + metadata + comments plus a warning explaining why frames are missing.
@@ -372,6 +373,12 @@ It's fully opt-in and non-breaking: when `TWELVELABS_API_KEY` is set the `Twelve
 Set the `SERPBASE_API_KEY` environment variable and YouTube URLs get a second transcript source: [SerpBase](https://serpbase.dev)'s `POST /youtube/transcripts` endpoint. It is only consulted **after** yt-dlp — when yt-dlp is not installed (it stays an optional dependency), or when yt-dlp is installed but the caption fetch failed (age/login gate, bot check on a cloud IP, …) and left no subtitle files. Entries map `start_seconds` → timestamps and `duration_seconds` → `endTime`, so `get_transcript` returns the same shape as the native-caption path. When the variable is unset, behavior is exactly as before.
 
 Each call costs 2 SerpBase credits. The reply's `status` envelope is checked before `transcript` is read, so an HTTP 200 with `status: 1001` (bad key) or `1020` (no credits) surfaces as a warning carrying the status and `request_id` instead of an empty transcript. It covers single YouTube videos (`watch`, `shorts`, `live`, `youtu.be`) only — other yt-dlp platforms such as Vimeo and TikTok are unaffected — and it asks for `WHISPER_LANGUAGE` first when set, then English. Get a key at [serpbase.dev](https://serpbase.dev).
+
+### Apify transcripts for TikTok, Instagram, X and Facebook (optional)
+
+Set the `APIFY_TOKEN` environment variable and a single public TikTok, Instagram, X or Facebook video gets one last transcript source: the Apify Actor [Video to Text](https://apify.com/aemon/video-to-text-for-ai). It is only consulted when yt-dlp delivered **neither captions nor the video file** (not installed, or refused by the site), so captions, cookies and Whisper always come first. Where updating yt-dlp or setting `YTDLP_COOKIES` works, that is the better fix. When the variable is unset, behavior is exactly as before. `get_transcript`, `analyze_video`, `analyze_videos` and the CLI use it; `analyze_moment` needs the video file, so it doesn't. It returns timestamped text only, no frames or metadata.
+
+Each call is one paid run on your Apify account, limited to $0.05 per video and never retried. On Apify's free plan a video up to 2 minutes costs $0.006, with or without speech in it, and each further started minute $0.003 (January 2027; the Actor page has the current price). The video URL is sent to Apify, and unless the platform has its own captions, the audio goes to a speech-to-text service (Groq or DeepInfra). `WHISPER_LANGUAGE` is passed on when the Actor supports it; otherwise the language is detected. A failure (bad token, no credit left, private or removed video, no reply within 210 seconds) surfaces as a warning with its reason, next to the yt-dlp one. Get a token in the [Apify Console](https://console.apify.com/settings/integrations).
 
 ### Transcription (Whisper fallback)
 

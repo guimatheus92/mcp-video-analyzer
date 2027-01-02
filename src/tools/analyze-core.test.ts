@@ -143,6 +143,118 @@ describe('getAnalysis caching', () => {
   });
 });
 
+describe('getAnalysis with the Apify fallback', () => {
+  const REFUSED = 'ERROR: [TikTok] 1: Your IP address is blocked from accessing this post';
+  const fetchMock = vi.fn();
+  const refusedAdapter = (): IVideoAdapter =>
+    mockAdapter({
+      capabilities: {
+        transcript: true,
+        metadata: true,
+        comments: false,
+        chapters: false,
+        aiSummary: false,
+        videoDownload: true,
+      },
+      getMetadata: vi.fn().mockRejectedValue(new Error(REFUSED)),
+      getTranscript: vi.fn().mockRejectedValue(new Error(REFUSED)),
+      downloadVideo: vi.fn().mockResolvedValue(null),
+    });
+  const analyze = async (options: NonNullable<AnalyzeOptions>): Promise<IAnalysisResult> => {
+    const { result, cleanup } = await getAnalysis(
+      'https://www.tiktok.com/@creator/video/1',
+      resolveAnalyzeParams({ ...options, forceRefresh: true }),
+    );
+    await cleanup();
+    return result;
+  };
+
+  beforeEach(() => {
+    clearAdapters();
+    registerAdapter(refusedAdapter());
+    vi.stubEnv('APIFY_TOKEN', 'apify_api_test_token');
+    vi.stubEnv('WHISPER_LANGUAGE', '');
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    const segments = Array.from({ length: 12 }, (_, i) => ({
+      start: i,
+      end: i + 1,
+      text: `line ${i}`,
+    }));
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify([{ status: 'ok', hasSpeech: true, segments }]), {
+          status: 201,
+        }),
+    );
+  });
+
+  afterEach(() => {
+    clearAdapters();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['standard', 12],
+    ['brief', 10],
+  ] as const)(
+    'at %s detail, asks once for the transcript yt-dlp could not get and keeps %i entries',
+    async (detail, kept) => {
+      const result = await analyze({ detail, language: 'pt' });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(String(init.body)).language).toBe('pt');
+      expect(result.transcript).toHaveLength(kept);
+      expect(result.transcript[0]).toEqual({ time: '0:00', endTime: '0:01', text: 'line 0' });
+    },
+  );
+
+  it('adds only its own warning, and nothing at all without the token', async () => {
+    fetchMock.mockResolvedValue(new Response('[]', { status: 201 }));
+    const before = [
+      `Failed to fetch metadata: ${REFUSED}`,
+      `Failed to fetch transcript: ${REFUSED}`,
+    ];
+    const after = 'No transcript available for this video.';
+
+    const paid = await analyze({ detail: 'brief' });
+    expect(paid.warnings).toEqual([
+      ...before,
+      'Apify fallback failed: the run ended without a result',
+      after,
+    ]);
+
+    vi.stubEnv('APIFY_TOKEN', '');
+    const free = await analyze({ detail: 'brief' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(free.warnings).toEqual([...before, after]);
+  });
+
+  it('pays only after both the captions and the download failed', async () => {
+    clearAdapters();
+    registerAdapter({
+      ...refusedAdapter(),
+      getTranscript: vi.fn().mockResolvedValue([{ time: '0:01', text: 'native' }]),
+    });
+    expect((await analyze({ detail: 'brief' })).transcript).toHaveLength(1);
+
+    clearAdapters();
+    registerAdapter({
+      ...refusedAdapter(),
+      downloadVideo: vi.fn().mockResolvedValue('/no-such-dir/video.mp4'),
+    });
+    await analyze({ detail: 'brief' });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    clearAdapters();
+    registerAdapter(refusedAdapter());
+    await analyze({ detail: 'brief' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('cache key covers every result-defining param', () => {
   beforeEach(() => {
     clearAdapters();
